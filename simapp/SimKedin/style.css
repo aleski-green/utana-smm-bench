@@ -428,7 +428,7 @@ dialog{border-color:var(--sl-line);border-radius:12px}dialog::backdrop{backgroun
   min-width: 0;
   margin: 0;
 }
-.ax-content div:has(>h2[aria-label="Feed post"])>a:has(img):not(:has(img[aria-label="View image"])) {
+.ax-content div:has(>h2[aria-label="Feed post"])>a:has(img):not(:has(img[aria-label="View image"], button)) {
   flex: 0 0 48px;
   max-width: 48px;
 }
@@ -441,6 +441,30 @@ dialog{border-color:var(--sl-line);border-radius:12px}dialog::backdrop{backgroun
   color: var(--sl-ink);
   font-size: 14px;
   font-weight: 650;
+}
+/* Each company link contains its logo, details and follow control. */
+[data-native-view="feed"] a:has(> img[aria-label="Trending"]):has(> button[data-action="follow"]) {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr) auto;
+  grid-template-areas: "logo name action" "logo industry action" ". reason reason";
+  align-items: start;
+  gap: 3px 12px;
+  padding: 14px 0;
+  border-top: 1px solid var(--sl-line);
+  color: var(--sl-muted);
+  font-size: 13px;
+  text-decoration: none;
+
+  > div:first-child { grid-area: logo; }
+  > div:nth-child(2) { grid-area: name; color: var(--sl-ink); font-size: 16px; font-weight: 650; }
+  &:hover > div:nth-child(2) { text-decoration: underline; }
+  > div:nth-child(3) { grid-area: industry; }
+  > img { grid-area: 3 / 1; justify-self: end; width: 16px; height: 16px; }
+  > img + div { grid-area: reason; }
+  > button { grid-area: action; margin: 0; }
+  > button > span[aria-hidden] { font-size: 0; }
+  > button > span[aria-hidden]::after { content: "Follow"; font-size: 14px; }
+  > button[aria-label^="Following,"] > span[aria-hidden]::after { content: "Following"; }
 }
 .ax-content div:has(>h2[aria-label="Feed post"])>button[aria-label^="Open control menu"] {
   float: none;
