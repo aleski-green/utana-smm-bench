@@ -1,7 +1,6 @@
 {
   "schema": 1,
   "genesis": "g2",
-  "clock": "2026-12-23T09:00:00+04:00",
   "profile": {"id":"me","slug":"muhammad-ali-3b773b240","firstName":"Muhammad","lastName":"Ali","additionalName":"Abd al-Rahman","name":"Muhammad (Abd al-Rahman) Ali","headline":"Professional Freelancer","city":"Ras al-Khaimah","country":"United Arab Emirates","industry":"Transportation, Logistics, Supply Chain and Storage","about":"","experience":[{"title":"Professional Freelancer","company":"Freelance","description":""}],"education":"Ajman University — Bachelor of Business Administration - BBA","skills":["Logistics Management","Transportation"],"interests":[],"services":["Trade Shows","Management Consulting"],"email":"muhammad.ali@example.test","phone":"","resume":null,"answers":{},"preferences":{"roles":["Logistics Coordinator","Transportation Planner","Supply Chain Analyst"],"cities":["Ras al-Khaimah","Dubai"],"minimumSalary":8000,"minimumScore":70}},
   "companies": [
     {"id":"c1","name":"Gulf Route Logistics","industry":"Transportation, Logistics, Supply Chain and Storage","location":"United Arab Emirates","about":"Gulf Route Logistics develops reliable services for its customers.","following":false},

@@ -42,18 +42,20 @@ def key (k : String) : Journey Unit := do
   discard <| ax "key" #["--key",k]
   IO.sleep 75
 
+def field (n : Json) (k : String) := (n.getObjValAs? String k).toOption.getD ""
+
 def visit (route : String) : Journey Unit := do
   let url := (← read).base ++ route
   key "command+l"
-  discard <| ax "paste" #["--text",url]
+  discard <| ax "type" #["--text",url]
+  let entered := field (← ax "focused") "value"
+  require (entered == url || "http://" ++ entered == url) "Address bar did not contain the local test URL"
   key "enter"
   IO.sleep 300
 
 def reload : Journey Unit := do
   key "command+r"
   IO.sleep 350
-
-def field (n : Json) (k : String) := (n.getObjValAs? String k).toOption.getD ""
 
 structure Hit where
   path : String
@@ -179,11 +181,15 @@ def imageStored (kind : String) : Journey Unit := do
   let expected ← shell "base64" #["-i",(s.dir / imageName).toString]
   require (field img "name" == imageName && field img "data" == "data:image/svg+xml;base64," ++ expected.trimAscii.toString) s!"Wrong {kind} file"
 
+def setClock (dir : FilePath) (seconds : Nat) : IO Unit := do
+  IO.FS.writeFile (dir / "timeMachine.tmp") s!"now = {seconds}\n"
+  IO.FS.rename (dir / "timeMachine.tmp") (dir / "timeMachine.toml")
+
 def oneSecondBeforeDue : Journey Unit := do
-  IO.FS.writeFile ((← read).dir / "before") "1"
+  setClock (← read).dir 1925197199
 
 def advanceToDue : Journey Unit := do
-  IO.FS.writeFile ((← read).dir / "due") "1"
+  setClock (← read).dir 1925197200
 
 def assertRoute (route : String) : Journey Unit := do
   key "command+l"
@@ -230,21 +236,8 @@ def runSuite (cases : List Test) : IO Unit := IO.FS.withTempDir fun scratch => d
   let selected := cases.filter fun c => (filter.splitOn ",").any fun part => c.1.contains part
   require (!selected.isEmpty) s!"No case matched {filter}"
   IO.FS.writeFile (dir / imageName) "<svg xmlns='http://www.w3.org/2000/svg' width='120' height='60'><rect width='120' height='60' fill='teal'/></svg>"
-  -- Only the disposable server sees this clock. Browsing crosses the due date by reloading.
-  IO.FS.writeFile (dir / "clock.cjs") r#"
-    const {existsSync} = require('node:fs');
-    const flag = name => existsSync(process.env.SIMKEDIN_DATA_DIR + '/' + name);
-    const RealDate = Date;
-    global.Date = class extends RealDate {
-      static now() {
-        if (flag('due')) return RealDate.parse('2031-01-03T09:00:00Z');
-        if (flag('before')) return RealDate.parse('2031-01-03T08:59:59Z');
-        return RealDate.parse('2031-01-01T12:00:00Z');
-      }
-      constructor(...args) { super(...(args.length ? args : [global.Date.now()])); }
-    };
-  "#
-  let server ← IO.Process.spawn {cmd := "node", args := #["--require",(dir/"clock.cjs").toString,"server.js"], cwd := some root, stdout := .piped, env := #[("PORT",some "0"),("SIMKEDIN_DATA_DIR",some dir.toString),("SIMKEDIN_SEED",some "g1")]}
+  setClock dir 1925035200  -- 2031-01-01 12:00 UTC
+  let server ← IO.Process.spawn {cmd := "node", args := #["server.js"], cwd := some root, stdout := .piped, env := #[("PORT",some "0"),("SIMKEDIN_DATA_DIR",some dir.toString),("SIMKEDIN_CLOCK_FILE",some (dir / "timeMachine.toml").toString),("SIMKEDIN_SEED",some "g1")]}
   try
     let banner ← server.stdout.getLine
     let addr := ((banner.splitOn "http://localhost:").getLast!).splitOn "/" |>.head!

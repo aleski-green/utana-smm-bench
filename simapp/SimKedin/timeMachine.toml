@@ -1,0 +1,2 @@
+# Simulated current time in Unix seconds (UTC). Edits take effect on the next request.
+now = 1798002000

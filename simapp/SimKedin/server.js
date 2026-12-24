@@ -10,6 +10,18 @@ const defaultStateDir = process.platform === 'darwin'
 const dataDir = process.env.SIMKEDIN_DATA_DIR || defaultStateDir;
 const stateFile = path.join(dataDir, 'state.json');
 
+const clockFile = process.env.SIMKEDIN_CLOCK_FILE || path.join(root, 'timeMachine.toml');
+
+async function readClock() {
+  const config = await readFile(clockFile, 'utf8');
+  const setting = config.replace(/#[^\n]*/g, '').trim();
+  const match = /^now[ \t]*=[ \t]*([+-]?(?:0|[1-9](?:_?[0-9])*))$/.exec(setting);
+  if (!match) throw Error('Expected now = <integer Unix seconds>');
+  const date = new Date(Number(match[1].replaceAll('_', '')) * 1000);
+  if (!Number.isFinite(date.getTime())) throw Error('Timestamp out of range');
+  return date;
+}
+
 async function readState(file) {
   try {
     return JSON.parse(await readFile(file, 'utf8'));
@@ -27,7 +39,10 @@ async function save(state) {
 async function loadOrCreateState() {
   await mkdir(dataDir, {recursive: true});
   const saved = await readState(stateFile);
-  if (saved) return saved;
+  if (saved) {
+    delete saved.clock;
+    return saved;
+  }
 
   const legacy = await readState(path.join(dataDir, 'run.json'));
   const seed = legacy?.world?.genesis || process.env.SIMKEDIN_SEED || 'g1';
@@ -51,6 +66,7 @@ async function loadOrCreateState() {
     }
     for (const post of world.scheduled) post.at = post.schedule;
   }
+  delete world.clock;
   await save(world);
   return world;
 }
@@ -91,27 +107,35 @@ function publicFile(pathname) {
 }
 
 let writes = Promise.resolve();
-function update(action, payload) {
+function update(action, payload, clock) {
   const write = writes.then(async () => {
     const updated = structuredClone(state);
-    const result = apply(updated, action, payload);
+    const result = apply(updated, action, payload, clock.toISOString());
     await save(updated);
     state = updated;
-    return {result, state: appState(state)};
+    return {result, state: appState(state, clock)};
   });
   writes = write.catch(() => {});
   return write;
 }
 
 const server = http.createServer(async (request, response) => {
+  response.sendDate = false;
+  let clock;
+  try {
+    clock = await readClock();
+  } catch {
+    return json(response, 503, {error: 'Unable to read timeMachine.toml: expected now = <integer Unix seconds in range>.'});
+  }
+  response.setHeader('Date', clock.toUTCString());
   const {pathname} = new URL(request.url, 'http://localhost');
   try {
     if (request.method === 'GET' && pathname === '/api/state') {
-      return json(response, 200, appState(state));
+      return json(response, 200, appState(state, clock));
     }
     if (request.method === 'POST' && pathname === '/api/action') {
       const {action, payload} = await readAction(request);
-      return json(response, 200, await update(action, payload));
+      return json(response, 200, await update(action, payload, clock));
     }
     if (request.method === 'GET' && pathname === '/api/profile.pdf') {
       const pdf = profilePDF(state.profile);
@@ -164,8 +188,10 @@ const demand = (ok,message) => { if(!ok) throw Error(message); };
 const findPost = (state,id,now) => state.posts.find(post => post.id===id)
   || state.scheduled.find(post => post.id===id && Date.parse(post.schedule)<=Date.parse(now));
 
-function appState(state, now = Date.now()) {
+function appState(state, clock) {
+  const now = clock.getTime();
   const {seq, genesis, populationVersion, ...view} = clone(state);
+  view.clock = clock.toISOString();
   const due = view.scheduled.filter(post => Date.parse(post.schedule) <= now);
   view.scheduled = view.scheduled.filter(post => Date.parse(post.schedule) > now);
   view.posts.unshift(...due.sort((a,b) => Date.parse(b.schedule) - Date.parse(a.schedule)));
@@ -173,7 +199,7 @@ function appState(state, now = Date.now()) {
   return view;
 }
 
-function apply(s,action,p={},now=new Date().toISOString()){
+function apply(s,action,p={},now){
  let result={};
  switch(action){
  case 'profile': {

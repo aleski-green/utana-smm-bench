@@ -93,7 +93,10 @@ function filterJobs(world, filters) {
     if (!matches(filters.get('keywords') || filters.get('q'), job.title, job.description, company?.name, job.city, ...(job.skills || []))) return false;
     if ((filters.get('easy') || filters.get('f_AL') === 'true') && !job.easy) return false;
     if (!includes('city', job.city) || !includes('company', job.company) || !includes('mode', job.mode) || !includes('seniority', job.seniority) || !includes('type', job.employmentType || 'Full-time')) return false;
-    if (age && Date.parse(world.clock) - Date.parse(job.postedAt) > Number(age) * 86400000) return false;
+    if (age) {
+      const ageMs = Date.parse(world.clock) - Date.parse(job.postedAt);
+      if (ageMs < 0 || ageMs > Number(age) * 86400000) return false;
+    }
     if (filters.get('under10') === 'true' && (job.applicants ?? 20) >= 10) return false;
     if (filters.get('verified') === 'true' && !job.verified) return false;
     if(filters.get('network')==='true'&&!world.people.some(p=>p.company===job.company&&p.connection==='connected'))return false;
@@ -236,10 +239,15 @@ function profileAX(){
  const nodes=renderAX(scene,{profile:s.profile,bind:(el,n,name,path)=>{bindProfileAX(el,n,name,path);if(n.href)el.href=n.href;if(n.action)el.dataset.action=n.action;}});
  app.replaceChildren(...nodes);document.body.classList.add('ax-profile');
 }
+function eventDayLabel(timestamp) {
+  const format = date => date.toLocaleDateString('en-US', {timeZone:'Asia/Dubai'});
+  const day = format(new Date(timestamp));
+  return day === format(new Date(s.clock)) ? 'today' : 'on ' + day;
+}
 function appliedNative(){
  const scene=structuredClone(axTemplates['applied-populated']),primary=axAt(scene,'0.5.0.0'),sample=primary.children.slice(7,14),tail=primary.children.slice(14),applications=s.applications.filter(a=>a.status==='submitted');
  primary.children=primary.children.slice(0,7);
- for(const a of applications){const j=s.jobs.find(j=>j.id===a.job),c=company(j.company),row=axGroup(structuredClone(sample));axReplace(row,{'Associate - Fleet Management (Logistics Experience Required)':j.title,'Shipa':c.name,'Dubai (On-site)':j.city+' ('+j.mode+')','Applied 37m ago':'Applied today'});row.children[1].href='/jobs/view/'+j.id+'/';row.children[2].action='application-note';row.children[2].id=a.id;row.children[6].action='application-options';row.children[6].id=a.id;primary.children.push(...row.children);}
+ for(const a of applications){const j=s.jobs.find(j=>j.id===a.job),c=company(j.company),row=axGroup(structuredClone(sample));axReplace(row,{'Associate - Fleet Management (Logistics Experience Required)':j.title,'Shipa':c.name,'Dubai (On-site)':j.city+' ('+j.mode+')','Applied 37m ago':'Applied '+eventDayLabel(a.at),'(Posted 5mo ago)':'(Posted '+eventDayLabel(j.postedAt)+')'});row.children[1].href='/jobs/view/'+j.id+'/';row.children[2].action='application-note';row.children[2].id=a.id;row.children[6].action='application-options';row.children[6].id=a.id;primary.children.push(...row.children);}
  primary.children.push(...tail);axReplace(scene,{'Applied · 1':'Applied · '+applications.length,'Saved · 0':'Saved · '+s.savedJobs.length,'In Progress · 0':'In Progress · '+(s.applicationDrafts||[]).length});
  paintNative(scene,(el,n,name)=>{if(n.role==='AXCheckBox'){const label=name.split(' · ')[0],stage={Saved:'saved',Applied:'applied','In Progress':'in-progress',Archived:'archived'}[label];if(stage){el.dataset.stage=stage;el.checked=stage==='applied';}}});document.body.classList.add('ax-tracker');
 }
@@ -319,7 +327,7 @@ function inviteNative(id,note=false){
 function sentNative(){
  const pending=s.invitations.filter(i=>i.status==='pending');if(!pending.length)return normalAX('sent');
  const scene=structuredClone(axTemplates['sent-populated']),rows=axAt(scene,'0.5.0.0.2'),sample=rows.children.slice(0,6);
- rows.children=pending.flatMap(inv=>{const row=structuredClone(sample),p=person(inv.person),container=axGroup(row);axReplace(container,{'Aleksei Pupyshev':p.name,'#agentic orchestration | Entrepreneur, Investor, Deep Learning Engineer, Researcher, ex-Quant, ex-Neuroscientist':p.role,'Hi Aleksei, I’m testing the Utana LinkedIn workflow from this account. Let’s connect.':inv.note});row[0].href='/in/'+p.id+'/';row[4].action='withdraw';row[4].id=p.id;return row;});
+ rows.children=pending.flatMap(inv=>{const row=structuredClone(sample),p=person(inv.person),container=axGroup(row);axReplace(container,{'Sent today':'Sent '+eventDayLabel(inv.at),'Aleksei Pupyshev':p.name,'#agentic orchestration | Entrepreneur, Investor, Deep Learning Engineer, Researcher, ex-Quant, ex-Neuroscientist':p.role,'Hi Aleksei, I’m testing the Utana LinkedIn workflow from this account. Let’s connect.':inv.note});row[0].href='/in/'+p.id+'/';row[4].action='withdraw';row[4].id=p.id;return row;});
  axReplace(scene,{'People 2':'People '+pending.length});paintNative(scene,(el,n,name)=>{if(name==='Sent')el.href='/mynetwork/invitation-manager/sent/';if(name==='Received')el.href='/mynetwork/invitation-manager/';});
 }
 
@@ -363,7 +371,24 @@ function composerNative(){
  }
 }
 function scheduleNative(){
- nativeOverlay='schedule';const scene=structuredClone(axTemplates['suite-schedule']);axReplace(scene,{'Scheduled (0)':'Scheduled ('+s.scheduled.length+')'});if(postDraft.schedule){const dt=new Date(postDraft.schedule);axWalk(scene,n=>{if(n.title==='Date*')n.value=dt.toLocaleDateString('en-US',{timeZone:'Asia/Dubai'});if(n.title==='Time*')n.value=dt.toLocaleTimeString('en-US',{timeZone:'Asia/Dubai',hour:'numeric',minute:'2-digit'});});}paintNative(scene,(el,n,name)=>{const a={'Back':'composer-back','Dismiss':'composer-back','Confirm':'native-schedule-save'}[name];if(a)el.dataset.action=a;if(n.role==='AXTextField'){el.id=name==='Date*'?'schedule-date':'schedule-time';}});
+ nativeOverlay='schedule';
+ const scene=structuredClone(axTemplates['suite-schedule']);
+ const halfHour=30*60*1000;
+ const time=postDraft.schedule ? new Date(postDraft.schedule) : new Date((Math.floor(Date.parse(s.clock)/halfHour)+1)*halfHour);
+ const zone={timeZone:'Asia/Dubai'};
+ const dateText=time.toLocaleDateString('en-US',zone);
+ const timeText=time.toLocaleTimeString('en-US',{...zone,hour:'numeric',minute:'2-digit'});
+ const preview=time.toLocaleDateString('en-US',{...zone,weekday:'short',month:'short',day:'numeric'})+', '+timeText;
+ axReplace(scene,{'Scheduled (0)':'Scheduled ('+s.scheduled.length+')','Posting at Wed, Dec 23, 5:30 PM':'Posting at '+preview});
+ axWalk(scene,n=>{
+  if(n.title==='Date*')n.value=dateText;
+  if(n.title==='Time*')n.value=timeText;
+ });
+ paintNative(scene,(el,n,name)=>{
+  const action={'Back':'composer-back','Dismiss':'composer-back','Confirm':'native-schedule-save'}[name];
+  if(action)el.dataset.action=action;
+  if(n.role==='AXTextField')el.id=name==='Date*'?'schedule-date':'schedule-time';
+ });
 }
 function mediaNative(openPicker=true){
  nativeOverlay='media';const scene=structuredClone(axTemplates[postDraft.image?'suite-media-uploaded':'suite-media']);axWalk(scene,n=>{if(n.role==='AXImage'&&n.title==='Image Preview')n.src=postDraft.image?.data;});paintNative(scene,(el,n,name)=>{const a={'Dismiss':'composer-back','Back':'composer-back','Next':'composer-back','Upload from computer':'native-image-upload'}[name];if(a)el.dataset.action=a;});
