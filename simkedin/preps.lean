@@ -1,9 +1,9 @@
 import Lean
 open Lean System
 
-/- Run from blindly4-tests/ on macOS with Chrome, Node.js, Rust and Lean 4.
-   git submodule update --init --recursive
-   ./blindly4/macos/build.sh
+/- Run from simkedin/ on macOS with Chrome, Node.js, Rust and Lean 4.
+   git -C .. submodule update --init --recursive
+   ../blindly4-tests/blindly4/macos/build.sh
    build=$(mktemp -d) && lean -o "$build/preps.olean" preps.lean && LEAN_PATH="$build" lean --run tests.lean
 
    Optional overrides: BLINDLY4_BIN, SIMKEDIN_DIR, CHROME_BIN and CASE
@@ -229,7 +229,7 @@ def assertAttached (text : String) : Journey Unit := do
 
 def runSuite (cases : List Test) : IO Unit := IO.FS.withTempDir fun scratch => do
   let dir ← IO.FS.realPath scratch
-  let bin := (← IO.getEnv "BLINDLY4_BIN").getD "./blindly4/.build/release/blindly4"
+  let bin := (← IO.getEnv "BLINDLY4_BIN").getD "../blindly4-tests/blindly4/.build/release/blindly4"
   let root := (← IO.getEnv "SIMKEDIN_DIR").getD "../simapp/SimKedin"
   let chrome := (← IO.getEnv "CHROME_BIN").getD "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
   let filter := (← IO.getEnv "CASE").getD ""
