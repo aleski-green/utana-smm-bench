@@ -152,6 +152,25 @@ dialog{border-color:var(--sl-line);border-radius:12px}dialog::backdrop{backgroun
 .ax-profile[data-native-view=search] [data-axpath="0.5.1.0.0"]>a[href^="/company/"]>div>div:nth-child(5){grid-column:1/-1;margin-top:12px;color:var(--sl-ink);line-height:1.65}
 .ax-profile[data-native-view=search] [data-axpath="0.5.1.0.0"]>a[href^="/company/"]>div>div:nth-child(5)>div{display:inline}
 .ax-profile[data-native-view=search] [data-axpath="0.5.1.0.0"]>a[href^="/company/"]>div>div:last-child{grid-column:1/-1;border-top:1px solid #edf0f2;margin-top:12px;padding-top:12px;font-size:12px}
+@media (min-width: 851px) {
+  .ax-profile[data-native-view=search] [data-axpath="0.5.1"]:has(>div >[data-axpath="0.5.1.0.0"] >a[href^="/company/"]) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(220px, 22%, 270px);
+  }
+  .ax-profile[data-native-view=search] [data-axpath="0.5.1.0.0"] >a[href^="/company/"] {
+    padding: 18px 22px;
+    margin-bottom: 12px;
+  }
+  .ax-profile[data-native-view=search] [data-axpath="0.5.1.0.0"] >a[href^="/company/"] >div >div:first-child {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .ax-profile[data-native-view=search] [data-axpath="0.5.1.0.0"] >a[href^="/company/"] >div >div:first-child img {
+    flex: none;
+    border-radius: 6px;
+  }
+}
 @media(max-width:600px){.ax-profile[data-native-view=search] [data-axpath="0.5.1.0.0"]>a[href^="/company/"]{padding:18px}.ax-profile[data-native-view=search] [data-axpath="0.5.1.0.0"]>a[href^="/company/"]>div{grid-template-columns:minmax(0,1fr)}.ax-profile[data-native-view=search] [data-axpath="0.5.1.0.0"]>a[href^="/company/"]>div>button{grid-column:1;grid-row:auto;justify-self:start;margin-top:8px;max-width:100%}}
 
 /* Original pixel-art scenes and stable kaomoji identities. */
@@ -1344,3 +1363,17 @@ button[aria-label^="Open control menu for post by"] > span[aria-hidden]::after {
 
 /* Inline job actions retain their shared native accessibility group. */
 .job-detail > .row { display: block; }
+
+#mention-choices {
+  position: fixed;
+  z-index: 100;
+  width: min(24rem, 90vw);
+  max-height: 14rem;
+  overflow-y: auto;
+  padding: .25rem;
+  background: white;
+  border: 1px solid #bbb;
+  border-radius: .5rem;
+  box-shadow: 0 .25rem .75rem #0002;
+}
+#mention-choices button { width: 100%; border: 0; border-radius: .25rem; text-align: left; }

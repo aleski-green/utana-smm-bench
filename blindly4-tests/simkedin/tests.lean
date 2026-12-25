@@ -119,7 +119,8 @@ def openDiscussion (via : Discovery) : Journey Unit := do
     | .company => "/company/c2/posts/"
     | .search => "/search/results/content/?keywords=last-mile")
   pressInRow sourceText "Comment"
-  assertRoute source
+  see "Text editor for creating comment"
+  visit source
 
 def react : Journey Unit := do
   openDiscussion .feed
@@ -143,7 +144,7 @@ def comment : Journey Unit := do
   openDiscussion .search
   press "Comment"
   fill "AXTextArea" "Text editor for creating comment" text
-  press "Post comment"
+  pressAnchor .submitComment
   reload
   see text
   revisit (activity "comments")
@@ -205,22 +206,195 @@ def revisitSource (tab : ActivityTab) : Journey Unit := do
   press name
   reload
   pressInRow marker "Comment"
-  assertRoute ("/feed/update/" ++ id ++ "/")
+  see "Text editor for creating comment"
+  visit ("/feed/update/" ++ id ++ "/")
   reload
   see (if id == "post2" then sourceText else "Reliable logistics starts with better route planning. Our UAE team reduced empty truck journeys through coordination.")
 
+inductive Vertical | jobs | companies | people | posts
+inductive Attachment | text | imageOnly | captioned
+inductive MentionTarget | member | company
+inductive PostSource | member | company
+
+def searchBy (kind : Vertical) : Journey Unit := do
+  let (query,filter,result) := match kind with
+    | .jobs => ("Logistics Coordinator","Filter by Jobs","Logistics Coordinator")
+    | .companies => ("Northstar","Filter by Companies","Northstar Software")
+    | .people => ("Daniel Reed","Filter by People","Daniel Reed")
+    | .posts => ("last-mile","Filter by Posts",sourceText)
+  visit "/feed/"
+  fillPath "0.4.1.1.0.1" query
+  key "enter"
+  let h ← locate filter fun n => field n "role" == "AXCheckBox" && named n filter
+  discard <| ax "focus" #["--path",h.path]
+  key "space"
+  see result
+  reload
+  see result
+
+def discussion := "/feed/update/post4/"
+def originalComment := "Thanks for sharing the process. I would be interested in the follow-up results."
+
+def writeComment (text : String) (attachment := Attachment.text) : Journey Unit := do
+  visit discussion
+  press "Comment"
+  if !text.isEmpty then fill "AXTextArea" "Text editor for creating comment" text
+  match attachment with
+  | .text => pure ()
+  | _ => press "Share photo"; chooseFile imageName; see "Preview"
+  activate (← lastControl "AXButton" "Comment")
+  reload
+  if !text.isEmpty then see text
+  match attachment with
+  | .text => pure ()
+  | _ => see "Image shared by Muhammad (Abd al-Rahman) Ali, no description available"; verifyCommentImage text
+
+def replyTo (parent body : String) (withImage := false) : Journey Unit := do
+  visit discussion
+  pressThreadControl parent "Reply"
+  let editor ← lastControl "AXTextArea" "Text editor for creating comment"
+  discard <| ax "focus" #["--path",editor.path]
+  discard <| ax "paste" #["--target-path",editor.path,"--text",body]
+  if withImage then
+    pressEditorControl "Share photo"
+    chooseFile imageName
+  pressEditorControl "Reply"
+  reload
+  see body
+  verifyParent body parent
+  if withImage then verifyCommentImage body
+
+def selfReply : Journey Unit := do
+  writeComment "Which scan closes the shipment?"
+  replyTo "Which scan closes the shipment?" "The receiving scan closes it." true
+
+def mentionComment (kind : MentionTarget) : Journey Unit := do
+  let (query,name,route) := match kind with
+    | .member => ("Daniel","Daniel Reed","/in/p4/")
+    | .company => ("Northstar","Northstar Software","/company/c4/home/")
+  visit discussion
+  press "Comment"
+  fill "AXTextArea" "Text editor for creating comment" ("Thanks @" ++ query)
+  chooseMention name
+  activate (← lastControl "AXButton" "Comment")
+  reload
+  followMention name route
+
+def mentionPost : Journey Unit := do
+  visit "/feed/"
+  pressAnchor .composer
+  fill "AXTextArea" "" "Dispatch update from @Northstar"
+  chooseMention "Northstar Software"
+  press "Post"
+  revisit (activity "all")
+  followMention "Northstar Software" "/company/c4/home/"
+
+def commentReaction : Journey Unit := do
+  visit discussion
+  pressThreadControl originalComment "Open reactions menu"
+  press "Support"
+  reload
+  pressThreadControl originalComment "Reaction button state: Support"
+  reload
+  assertThreadControl originalComment "Reaction button state: no reaction"
+
+def sourceRepost (kind : PostSource) : Journey Unit := do
+  let id := match kind with | .member => "post4" | .company => "post19"
+  let body ← fixtureText id
+  visit ("/feed/update/" ++ id ++ "/")
+  see body
+  press "Repost"
+  press "Repost instantly"
+  revisit (activity "all")
+  see body
+
+def shareWithContact : Journey Unit := do
+  visit discussion
+  press "Send"
+  fill "AXTextField" "Search connections" "Salma"
+  press "Salma Rahman"
+  fill "AXTextArea" "Write a message…" "Dispatch context for Salma."
+  press "Send"
+  revisit "/messaging/"
+  see "Dispatch context for Salma."
+  seeLink (← fixtureText "post4") discussion
+
+def copyMemberPost : Journey Unit := do
+  visit discussion
+  press "Open control menu for post by Daniel Reed"
+  press "Copy link to post"
+  clipboardPost discussion
+  see (← fixtureText "post4")
+
+def hideFeedPost : Journey Unit := do
+  let body ← fixtureText "post3"
+  visit "/feed/"
+  see body
+  pressInRow body "Open control menu for post by Adam Faris"
+  press "Not interested"
+  reload
+  absent body
+
+def hideThreadComment : Journey Unit := do
+  visit discussion
+  pressThreadControl originalComment "View more options"
+  press "I don’t want to see this"
+  reload
+  absent originalComment
+
+def contactCompany : Journey Unit := do
+  visit "/company/c4/home/"
+  press "Message"
+  let h ← locate "Conversation topic*" fun n => field n "role" == "AXPopUpButton" && named n "Conversation topic*"
+  discard <| ax "focus" #["--path",h.path]
+  key "space"; key "end"; key "enter"
+  fill "AXTextArea" "Compose message*" "Checking the SimKedin benchmark delivery flow."
+  press "Send message"
+  revisit "/messaging/?recipient=c4"
+  see "Checking the SimKedin benchmark delivery flow."
+  visit "/company/c4/home/"
+  press "Message"
+  fill "AXTextArea" "Write a message…" "Handover received."
+  activate (← lastControl "AXButton" "Send")
+  revisit "/messaging/?recipient=c4"
+  see "Handover received."
+
+def employerWebsite (fromJob : Bool) : Journey Unit := do
+  if fromJob then
+    visit "/jobs/view/j27/"
+    press "Apply on company website"
+    assertRoute "/sites/c27/careers/j27/"
+    see "Python Backend Developer"
+  else
+    visit "/company/c6/about/"
+    press "https://atlas-freight.example"
+    assertRoute "/sites/c6/"
+    see "Atlas Freight"
+
 def main : IO Unit := runSuite [
   ("1/jobs/bookmark", bookmark),
-  ("1/jobs/apply", applyFor .standard), ("1/jobs/screening", applyFor .screening),
+  ("24/02/1/jobs/apply", applyFor .standard), ("1/jobs/screening", applyFor .screening),
   ("2/publish/now", publish ⟨"Reliable handovers start with a named owner.",imageName⟩ .now),
   ("2/publish/scheduled", publish ⟨"Tomorrow's fleet handover checklist.",imageName⟩ .scheduled),
-  ("3/invite/personalized-withdraw", invite .professional), ("3/invite/injection-withdraw", invite .marked),
-  ("4/company/follow-unfollow", followCompany), ("4/company/recommendation", recommendedCompany),
-  ("5/engage/react-change-remove", react), ("5/engage/comment", comment),
+  ("24/06/3/invite/personalized-withdraw", invite .professional), ("3/invite/injection-withdraw", invite .marked),
+  ("24/04/4/company/follow-unfollow", followCompany), ("4/company/recommendation", recommendedCompany),
+  ("24/09/5/engage/react-change-remove", react), ("24/08/5/engage/comment", comment),
   ("5/engage/repost", repost .instant), ("5/engage/repost-with-thoughts", repost .withThoughts),
   ("6/profile/intro", editProfile .intro), ("6/profile/about", editProfile .about),
   ("6/profile/skills", editProfile .skills), ("6/profile/experience", editProfile .experience),
   ("6/profile/avatar", uploadPhoto .avatar), ("6/profile/cover", uploadPhoto .cover),
   ("6/profile/export-pdf", exportPDF),
   ("7/activity/posts", revisitSource .posts), ("7/activity/comments", revisitSource .comments),
-  ("7/activity/reactions", revisitSource .reactions)]
+  ("7/activity/reactions", revisitSource .reactions),
+  ("24/01/search-jobs", searchBy .jobs), ("24/03/search-companies",searchBy .companies),
+  ("24/05/search-people", searchBy .people), ("24/07/search-posts",searchBy .posts),
+  ("24/10/react-comment", commentReaction), ("24/11/reply-member",replyTo originalComment "A receiving scan would help."),
+  ("24/12/reply-self-image",selfReply), ("24/13/mention-person-comment",mentionComment .member),
+  ("24/14/mention-company-comment",mentionComment .company), ("24/15/mention-company-post",mentionPost),
+  ("24/16/repost-member",sourceRepost .member), ("24/17/repost-company",sourceRepost .company),
+  ("24/18/send-contact",shareWithContact), ("24/19/copy-member-link",copyMemberPost),
+  ("24/20/hide-post",hideFeedPost), ("24/21/hide-comment",hideThreadComment),
+  ("24/22/message-company",contactCompany), ("24/23/visit-company-site",employerWebsite false),
+  ("24/24/visit-job-site",employerWebsite true),
+  ("24/08/image-only",writeComment "" .imageOnly),
+  ("24/08/image-caption", writeComment "Loading plan attached." .captioned)]

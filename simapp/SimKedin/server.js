@@ -36,11 +36,24 @@ async function save(state) {
   await rename(temporary, stateFile);
 }
 
+function ensureSocialFixtures(world) {
+  if (!world.searchVerticals) world.searchVerticals = require('./data/g1.json').searchVerticals;
+  if (world.socialFixturesVersion===2) return;
+  const shared=world.posts.find(post=>post.id==='post2');
+  if(shared && !shared.layout)shared.layout='shared';
+  const contact = world.people.find(person => person.id === 'p18');
+  if (contact?.connection === 'none' && !world.invitations.some(invite => invite.person === contact.id)) contact.connection = 'connected';
+  const post = world.posts.find(post => post.id === 'post19');
+  if (post && !post.authorType && post.author !== 'me') post.authorType = 'company';
+  world.socialFixturesVersion = 2;
+}
+
 async function loadOrCreateState() {
   await mkdir(dataDir, {recursive: true});
   const saved = await readState(stateFile);
   if (saved) {
     delete saved.clock;
+    if (saved.socialFixturesVersion!==2 || !saved.searchVerticals) { ensureSocialFixtures(saved); await save(saved); }
     return saved;
   }
 
@@ -67,6 +80,7 @@ async function loadOrCreateState() {
     for (const post of world.scheduled) post.at = post.schedule;
   }
   delete world.clock;
+  ensureSocialFixtures(world);
   await save(world);
   return world;
 }
@@ -103,7 +117,7 @@ const assets = require('./data/assets.json');
 function publicFile(pathname) {
   if (pathname === '/app.js' || pathname === '/style.css' || pathname === '/data/views.json') return pathname.slice(1);
   if (pathname === '/' || pathname === '/index.html'
-    || /^\/(?:feed|in|company|search|jobs|jobs-tracker|my-items|mynetwork|notifications|messaging)(?:\/|$)/.test(pathname)) return 'index.html';
+    || /^\/(?:feed|in|company|search|jobs|jobs-tracker|my-items|mynetwork|notifications|messaging|sites)(?:\/|$)/.test(pathname)) return 'index.html';
 }
 
 let writes = Promise.resolve();
@@ -130,6 +144,13 @@ const server = http.createServer(async (request, response) => {
   response.setHeader('Date', clock.toUTCString());
   const {pathname} = new URL(request.url, 'http://localhost');
   try {
+    const share = /^\/p\/([^/]+)\/?$/.exec(pathname);
+    if (request.method === 'GET' && share) {
+      const id=decodeURIComponent(share[1]);
+      if(!state.posts.some(post=>post.id===id))return json(response,404,{error:'Post unavailable'});
+      response.writeHead(302,{Location:'/feed/update/'+encodeURIComponent(id)+'/'});
+      return response.end();
+    }
     if (request.method === 'GET' && pathname === '/api/state') {
       return json(response, 200, appState(state, clock));
     }
@@ -199,6 +220,18 @@ function appState(state, clock) {
   return view;
 }
 
+function validateMentions(state, text, mentions = []) {
+  demand(Array.isArray(mentions), 'Invalid mentions');
+  let end = 0;
+  return mentions.map(({id, start}) => {
+    const entity = [...state.people, ...state.companies].find(row => row.id === id);
+    demand(entity && Number.isInteger(start) && start >= end &&
+      text.slice(start, start + entity.name.length) === entity.name, 'Invalid mention');
+    end = start + entity.name.length;
+    return {id, start};
+  });
+}
+
 function apply(s,action,p={},now){
  let result={};
  switch(action){
@@ -235,7 +268,7 @@ function apply(s,action,p={},now){
   if(p.followCompany===true)s.companies.find(c=>c.id===j.company).following=true;
   const a={...clone(p),id:`app-${++s.seq}`,requisition:j.requisition,status:'submitted',at:now};s.applications.push(a);s.applicationDrafts=(s.applicationDrafts||[]).filter(a=>a.job!==j.id);result={id:a.id};s.notifications.unshift({text:`Your application was sent to ${s.companies.find(c=>c.id===j.company).name}`,at:now});break;
  }
- case 'draft': {demand(typeof p.text==='string'&&p.text.length<=3000,'Post must be at most 3,000 characters');if(p.image)demand(p.image.type?.startsWith('image/'),'Choose an image');const draft={text:p.text,image:p.image||null,schedule:p.schedule||null};s.draft=draft;break;}
+ case 'draft': {demand(typeof p.text==='string'&&p.text.length<=3000,'Post must be at most 3,000 characters');if(p.image)demand(p.image.type?.startsWith('image/'),'Choose an image');const draft={text:p.text,mentions:validateMentions(s,p.text,p.mentions),image:p.image||null,schedule:p.schedule||null};s.draft=draft;break;}
  case 'discard-draft': s.draft=null;break;
  case 'publish': {
   const d=s.draft;demand(d?.text?.trim(),'Write a post first');
@@ -252,8 +285,63 @@ function apply(s,action,p={},now){
  case 'withdraw': {const inv=s.invitations.find(x=>x.person===p.person&&x.status==='pending');demand(inv,'No pending invitation');inv.status='withdrawn';s.people.find(x=>x.id===p.person).connection='none';break;}
  case 'follow': {const c=s.companies.find(x=>x.id===p.company);demand(c,'Company not found');c.following=!c.following;break;}
  case 'react': {const post=findPost(s,p.post,now);demand(post?.available,'This post is no longer available');demand(!post.fail,'Your reaction could not be saved. Please try again later.');demand(['Like','Celebrate','Support','Love','Insightful','Funny',null].includes(p.reaction),'Unknown reaction');post.reaction=p.reaction;break;}
- case 'comment': {const post=findPost(s,p.post,now);demand(post?.available,'Post unavailable');demand(p.text?.trim(),'Write a comment');post.comments.push({author:'me',text:p.text,at:now});s.activity.push({id:`activity-${++s.seq}`,kind:'comment',post:p.post,text:p.text,at:now});break;}
- case 'repost': {demand(findPost(s,p.post,now)?.available,'Post unavailable');s.activity.push({id:`activity-${++s.seq}`,kind:'repost',post:p.post,text:p.text||'',at:now});break;}
+ case 'comment': {
+  const post=findPost(s,p.post,now);demand(post?.available,'Post unavailable');demand(typeof p.text==='string' && (p.text.trim() || p.image),'Write a comment or add a photo');
+  if(p.image)demand(p.image.type?.startsWith('image/') && typeof p.image.name==='string' &&
+    typeof p.image.data==='string' && p.image.data.startsWith('data:'+p.image.type+';base64,') &&
+    p.image.data.length<=6700000,'Invalid comment image');
+  if(p.parent)demand(post.comments.some((c,i)=>(c.id||'legacy-'+i)===p.parent&&!c.hidden),'Comment unavailable');
+  const comment={id:'comment-'+(++s.seq),author:'me',text:p.text,at:now};
+  comment.mentions=validateMentions(s,p.text,p.mentions);
+  if(p.image)comment.image=p.image;
+  if(p.parent)comment.parent=p.parent;
+  post.comments.push(comment);
+  s.activity.push({id:'activity-'+(++s.seq),kind:'comment',post:p.post,text:p.text,at:now});break;
+ }
+ case 'comment-option': {
+  const post=findPost(s,p.post,now),c=post?.comments.find((c,i)=>(c.id||'legacy-'+i)===p.comment);
+  demand(post?.available&&c,'Comment unavailable');
+  const author=(c.authorType==='company'?s.companies:s.people).find(member=>member.id===c.author);
+  switch(p.operation){
+   case 'comment-edit':demand(c.author==='me'&&p.text?.trim(),'Cannot edit this comment');c.text=p.text.trim();c.mentions=[];break;
+   case 'comment-delete':demand(c.author==='me','Cannot delete this comment');c.hidden=true;break;
+   case 'comment-like':c.reaction=c.reaction||c.liked?null:'Like';delete c.liked;break;
+   case 'comment-react':demand(['Like','Celebrate','Support','Love','Insightful','Funny'].includes(p.reaction),'Unknown reaction');c.reaction=p.reaction;delete c.liked;break;
+   case 'comment-report':c.reported=true;break;
+   case 'comment-feedback':c.feedback='ai';break;
+   case 'comment-hide':c.hidden=true;break;
+   case 'comment-unhide':demand(c.author!=='me','Cannot restore a deleted comment');c.hidden=false;break;
+   case 'follow-comment-author':demand(author,'Member unavailable');author.following=!author.following;break;
+   case 'comment-block':demand(author,'Member unavailable');author.blocked=true;break;
+   default:throw Error('Unknown comment option');
+  }
+  break;
+ }
+ case 'hide-post': {
+  demand(findPost(s,p.post,now)?.available,'Post unavailable');
+  s.hiddenPosts ??= [];
+  if(!s.hiddenPosts.includes(p.post))s.hiddenPosts.push(p.post);
+  break;
+ }
+ case 'unhide-post':s.hiddenPosts=(s.hiddenPosts||[]).filter(id=>id!==p.post);break;
+ case 'send-message': {
+  const recipient=s.companies.find(c=>c.id===p.recipient) || s.people.find(person=>person.id===p.recipient && person.connection==='connected');
+  demand(recipient,'Choose a company or a connection');
+  const organization=s.companies.includes(recipient);
+  const text=String(p.text||'').trim();
+  if(organization && (p.topic || !(s.messages||[]).some(m=>m.recipient===recipient.id)))demand(['Service request','Request a demo','Support','Careers','Other'].includes(p.topic) && text.length>=25 && text.length<=750,'Choose a topic and enter 25–750 characters');
+  demand(text || p.post,'Write a message or share a post');
+  if(p.post)demand(findPost(s,p.post,now)?.available,'Post unavailable');
+  (s.messages??=[]).push({id:'message-'+(++s.seq),recipient:recipient.id,topic:p.topic||'',post:p.post||null,text,at:now});
+  break;
+ }
+ case 'repost': {
+  demand(findPost(s,p.post,now)?.available,'Post unavailable');
+  const text=p.text||'';
+  const alreadyReposted=!text && s.activity.some(a=>a.kind==='repost' && a.post===p.post && !a.text);
+  if(!alreadyReposted)s.activity.push({id:'activity-'+(++s.seq),kind:'repost',post:p.post,text,at:now});
+  result={alreadyReposted};break;
+ }
  default: throw Error('Unknown action');
  }
  return result;

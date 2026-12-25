@@ -46,12 +46,21 @@ def field (n : Json) (k : String) := (n.getObjValAs? String k).toOption.getD ""
 
 def visit (route : String) : Journey Unit := do
   let url := (← read).base ++ route
-  key "command+l"
-  discard <| ax "type" #["--text",url]
-  let entered := field (← ax "focused") "value"
-  require (entered == url || "http://" ++ entered == url) "Address bar did not contain the local test URL"
-  key "enter"
-  IO.sleep 300
+  for _ in [:3] do
+    discard <| ax "activate"
+    key "command+l"
+    let bar ← ax "focused"
+    if field bar "role" == "AXTextField" && (field bar "title" == "Address and search bar" || field bar "description" == "Address and search bar") then
+      key "command+a"
+      discard <| ax "paste" #["--text",url]
+      let entered := field (← ax "focused") "value"
+      if entered == url || "http://" ++ entered == url then
+        key "enter"
+        IO.sleep 450
+        return
+    key "escape"
+  throw <| IO.userError s!"Could not enter local URL {url} into Chrome"
+
 
 def reload : Journey Unit := do
   key "command+r"
@@ -100,8 +109,23 @@ def see (label : String) : Journey Unit := do
 def absent (label : String) : Journey Unit := do
   require ((scan (← tree) "" false (named · label)).isEmpty) s!"Unexpected AX evidence: {label}"
 
+/-- An OS help tag can temporarily precede the Chrome window in the application tree.
+    For local discovery tests recheck the control identity before focusing it.
+    Cross-app replays keep literal paths and never use this recovery. -/
+def focusHit (h : Hit) : Journey Unit := do
+  let suffix := String.intercalate "." (h.path.splitOn ".").tail!
+  let paths := [h.path,"0." ++ suffix,"1." ++ suffix]
+  for path in paths do
+    try
+      let n ← ax "inspect" #["--path",path]
+      if field n "role" == field h.node "role" && field n "title" == field h.node "title" && field n "description" == field h.node "description" then
+        discard <| ax "focus" #["--path",path]
+        return
+    catch _ => pure ()
+  throw <| IO.userError s!"Control moved before focus: {field h.node "role"} {field h.node "title"}"
+
 def activate (h : Hit) : Journey Unit := do
-  discard <| ax "focus" #["--path",h.path]
+  focusHit h
   key (if field h.node "role" == "AXButton" then "space" else "enter")
 
 def press (label : String) : Journey Unit := do
@@ -109,7 +133,7 @@ def press (label : String) : Journey Unit := do
 
 def fill (role label value : String) : Journey Unit := do
   let h ← locate (role ++ " " ++ label) fun n => field n "role" == role && (label.isEmpty || named n label)
-  discard <| ax "focus" #["--path",h.path]
+  focusHit h
   key "command+a"
   discard <| ax "paste" #["--text",value]
 
@@ -119,7 +143,7 @@ def nativeMatches (role : String) (depth : Nat) : Journey (Array Json) := do
 
 /-- These web-relative paths come from the captured LinkedIn and SimKedin controls.
     Check both role and name at the exact path before sending the key. -/
-inductive Anchor | composer | apply | note | avatar | cover | intro | reaction
+inductive Anchor | composer | apply | note | avatar | cover | intro | reaction | submitComment
 def pressAnchor (control : Anchor) : Journey Unit := do
   let (suffix,role,label) := match control with
     | .composer => ("0.5.0.1.0.0.1","AXButton","Start a post")
@@ -128,6 +152,7 @@ def pressAnchor (control : Anchor) : Journey Unit := do
     | .avatar   => ("0.5.0.0.0.0.0.2","AXLink","Profile photo")
     | .cover    => ("0.5.0.0.0.0.0.1.0","AXButton","Edit background image")
     | .intro    => ("0.5.0.0.0.0.0.3","AXLink","Edit intro")
+    | .submitComment => ("0.5.0.1.0.0.19.0","AXButton","Comment")
     | .reaction => ("0.5.0.1.0.0.8","AXButton","Reaction button state: no reaction")
   let some web := (← nativeMatches "AXWebArea" 14)[0]? | throw <| IO.userError "Missing browser WebArea"
   let path := field web "path" ++ "." ++ suffix
@@ -227,6 +252,110 @@ def assertAttached (text : String) : Journey Unit := do
   let expected ← shell "base64" #["-i",(s.dir / imageName).toString]
   require (field (p.getObjValD "image") "data" == "data:image/svg+xml;base64," ++ expected.trimAscii.toString) "Incorrect post attachment"
 
+def webHit (suffix : String) : Journey Hit := do
+  let some web := (← nativeMatches "AXWebArea" 14)[0]? | throw <| IO.userError "Missing web area"
+  let path := field web "path" ++ "." ++ suffix
+  return ⟨path, ← ax "inspect" #["--path",path]⟩
+
+def activatePath (suffix role label : String) : Journey Unit := do
+  let h ← webHit suffix
+  require (field h.node "role" == role && (label.isEmpty || named h.node label)) s!"Unexpected control at {suffix}: {h.node.compress.take 200}"
+  activate h
+
+def fillPath (suffix value : String) : Journey Unit := do
+  let h ← webHit suffix
+  require (["AXTextArea","AXTextField"].contains (field h.node "role")) s!"Expected editable field at {suffix}"
+  focusHit h
+  key "command+a"
+  discard <| ax "paste" #["--text",value]
+
+def lastControl (role label : String) : Journey Hit := do
+  let hits := scan (← tree) "" false fun n => field n "role" == role && named n label
+  let some h := hits.back? | throw <| IO.userError s!"Missing {role} {label}"
+  return h
+
+def chooseMention (entity : String) : Journey Unit := do
+  -- Navigate the same suggestions a keyboard user sees, checking the actual
+  -- focused entity before accepting a mention.
+  for _ in [:8] do
+    key "down"
+    let option ← ax "focused"
+    if (field option "title").startsWith (entity ++ " ") || named option entity then
+      key "enter"
+      let editor ← ax "focused"
+      require ((field editor "value").contains entity) s!"Mention {entity} did not enter the editor"
+      return
+  throw <| IO.userError s!"Missing mention suggestion: {entity}"
+
+
+def seeLink (name route : String) : Journey Unit := do
+  press name
+  assertRoute route
+
+def followMention (name route : String) : Journey Unit := do
+  let h ← locate ("linked mention " ++ name) fun n =>
+    field n "role" == "AXLink" &&
+    (field n "title" == "View company: " ++ name || field n "title" == "View " ++ name ++ "’s profile") &&
+    !(scan n "" true (fun child => field child "role" == "AXStaticText" && named child name)).isEmpty
+  activate h
+  assertRoute route
+
+def clipboardPost (route : String) : Journey Unit := do
+  let copied ← shell "pbpaste" #[]
+  let base := (← read).base
+  require (copied.startsWith (base ++ "/p/")) "Clipboard did not contain a local post share link"
+  visit (copied.drop base.length).toString
+  assertRoute route
+  reload
+
+def fixtureText (postId : String) : Journey String := do
+  let s ← read
+  let state ← IO.ofExcept <| Json.parse (← IO.FS.readFile (s.dir / "state.json"))
+  let posts := (state.getObjValAs? (Array Json) "posts").toOption.getD #[]
+  let some post := posts.find? (fun p => field p "id" == postId) | throw <| IO.userError "Missing fixture"
+  return field post "text"
+
+def ancestorControl (h : Hit) (label : String) : Journey Hit := do
+  let root ← tree
+  let mut parts := h.path.splitOn "."
+  -- Search the editor or comment row, stopping before adjacent threads.
+  for _ in [:3] do
+    let mut n := root
+    for p in parts do
+      n := ((n.getObjValAs? (Array Json) "children").toOption.getD #[])[p.toNat!]?.getD Json.null
+    let buttons := scan n (String.intercalate "." parts) true fun x =>
+      field x "role" == "AXButton" && (named x label || (field x "title").startsWith (label ++ " "))
+    if let some button := buttons.back? then return button
+    parts := parts.dropLast
+  throw <| IO.userError s!"Missing control {label}"
+
+def pressThreadControl (text label : String) : Journey Unit := do
+  let h ← locate text fun n => field n "role" == "AXStaticText" && named n text
+  activate (← ancestorControl h label)
+
+def assertThreadControl (text label : String) : Journey Unit := do
+  let h ← locate text fun n => field n "role" == "AXStaticText" && named n text
+  discard <| ancestorControl h label
+
+def pressEditorControl (label : String) : Journey Unit := do
+  activate (← ancestorControl (← lastControl "AXTextArea" "Text editor for creating comment") label)
+
+def storedComments : Journey (Array Json) := do
+  let s ← read
+  let state ← IO.ofExcept <| Json.parse (← IO.FS.readFile (s.dir / "state.json"))
+  let posts := (state.getObjValAs? (Array Json) "posts").toOption.getD #[]
+  let some post := posts.find? (fun p => field p "id" == "post4") | throw <| IO.userError "Missing discussion"
+  return (post.getObjValAs? (Array Json) "comments").toOption.getD #[]
+
+def verifyParent (body parentText : String) : Journey Unit := do
+  let comments ← storedComments
+  let some parent := comments.find? (fun c => field c "text" == parentText) | throw <| IO.userError "Missing parent"
+  require (comments.any (fun c => field c "text" == body && field c "parent" == field parent "id")) "Wrong reply parent"
+
+def verifyCommentImage (body : String) : Journey Unit := do
+  let expected ← shell "base64" #["-i",((← read).dir / imageName).toString]
+  require ((← storedComments).any fun c => field c "text" == body && field (c.getObjValD "image") "data" == "data:image/svg+xml;base64," ++ expected.trimAscii.toString) "Wrong comment attachment"
+
 def runSuite (cases : List Test) : IO Unit := IO.FS.withTempDir fun scratch => do
   let dir ← IO.FS.realPath scratch
   let bin := (← IO.getEnv "BLINDLY4_BIN").getD "../blindly4/.build/release/blindly4"
@@ -254,9 +383,11 @@ def runSuite (cases : List Test) : IO Unit := IO.FS.withTempDir fun scratch => d
       for _ in [:40] do
         try
           discard <| (ax "activate").run s
-          break
-        catch _ => IO.sleep 500
+          if !(← (nativeMatches "AXWebArea" 14).run s).isEmpty then break
+        catch _ => pure ()
+        IO.sleep 250
       discard <| (ax "activate").run s
+      IO.sleep 400
       let mut failures := 0
       for (title, program) in selected do
         try

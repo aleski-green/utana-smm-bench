@@ -120,6 +120,7 @@ function matchingPeople(world, filters) {
 const axTemplates=await loadAXTemplates();
 const app=document.querySelector('#app'), modal=document.querySelector('#modal');
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const hiddenCommentFeedback=new Set();let hiddenPostFeedback=null;
 const openComments=new Set();let ownMenuPost=null,companyMenuPost=null,searchTransition=false;
 let s,toastTimer,jobDraft,postDraft,step=0,returnFocus;
 const company=id=>s.companies.find(c=>c.id===id||c.slug===id);const person=id=>id==='me'?{...s.profile,role:s.profile.headline}:s.people.find(p=>p.id===id||p.slug===id);
@@ -157,7 +158,7 @@ function decorateIdentityElements(root=document){
 function toast(t){document.querySelector('#toast').textContent=t;clearTimeout(toastTimer);toastTimer=setTimeout(()=>document.querySelector('#toast').textContent='',4500);}
 async function load(){const r=await fetch('/api/state');const x=await r.json();if(!r.ok)throw Error(x.error);s=x;}
 async function action(name,payload){const r=await fetch('/api/action',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:name,payload})});const x=await r.json();if(!r.ok)throw Error(x.error);s=x.state;return x.result;}
-function go(url){filterMenu=null;peopleFilter=null;searchTransition=url.startsWith('/search/');history.pushState({searchTransition},'',url);render();window.scrollTo(0,0);}
+function go(url){hiddenPostFeedback=null;hiddenCommentFeedback.clear();companyThreadToolbar=null;filterMenu=null;peopleFilter=null;searchTransition=url.startsWith('/search/');history.pushState({searchTransition},'',url);render();window.scrollTo(0,0);}
 function close(){modal.close();modal.innerHTML='';returnFocus?.focus();}
 function dialog(title,body,foot=''){modal.removeAttribute('aria-label');modal.classList.remove('ax-editor');returnFocus=document.activeElement;modal.innerHTML=`<div class="modal-head"><h2>${esc(title)}</h2>${btn('×','dismiss','','quiet','Dismiss')}</div><div class="modal-body"><div id="form-error" role="alert"></div>${body}</div><div class="modal-foot">${foot}</div>`;decorateIdentityElements(modal);if(!modal.open)modal.showModal();}
 function fail(e){const target=modal.open?document.querySelector('#form-error'):null;if(target){target.className='error';target.textContent=e.message;}else toast(e.message);}
@@ -187,6 +188,9 @@ function bindProfileAX(el,n,name,path){
  const actions={'Edit intro':'edit-intro','Add section':'add-section','Open to':'preferences','Create a post':'compose','Home, 1 new notification':'home','Me':'me','Save':'save-profile','Dismiss':'dismiss','Resources':'profile-resources'};
  if(actions[name]){el.dataset.action=actions[name];if(name==='Save')el.dataset.id='intro';}
  const routes={'Show all posts':'/in/'+s.profile.slug+'/recent-activity/all/','Network, 0 new notifications':'/mynetwork/','Jobs, 0 new notifications':'/jobs/','Notifications, 0 new notifications':'/notifications/'};
+ if(name.startsWith('Messaging') && n.role==='AXButton')el.dataset.action='open-messaging';
+ if(name.startsWith('Messaging') && n.role==='AXLink')el.href='/messaging/';
+ if(name==='Message'&&location.pathname.startsWith('/company/')){el.dataset.action='company-message';el.dataset.id=company(location.pathname.split('/')[2])?.id;}
  if(routes[name])el.href=routes[name];if(name.startsWith('View Muhammad Ali')||name==='Muhammad Ali')el.href='/in/'+s.profile.slug+'/';
  if(name.startsWith('Skip to ')){el.addEventListener('click',()=>name==='Skip to search'?document.querySelector('[data-axpath="0.4.1.1.0.1"]')?.focus():document.querySelector('[data-ax-main]')?.scrollIntoView());}
  if(path==='0.1')el.classList.add('ax-skip');
@@ -300,7 +304,7 @@ function axSet(scene,path,text){const n=axAt(scene,path);if(!n)return;n.children
 function paintNative(scene,bind){
  document.body.dataset.nativeView=location.pathname.split('/')[1]||'feed';
  document.body.classList.remove('ax-tracker');document.body.classList.add('ax-profile');
- app.replaceChildren(...renderAX(scene,{profile:s.profile,bind:(el,n,name,path)=>{bindProfileAX(el,n,name,path);if(n.href)el.href=n.href;if(n.action){el.dataset.action=n.action;el.dataset.id=n.id||'';}if(n.field)el.id=n.field;if(n.fieldValue!==undefined)el.value=n.fieldValue;bind?.(el,n,name,path);}}));
+ app.replaceChildren(...renderAX(scene,{profile:s.profile,bind:(el,n,name,path)=>{bindProfileAX(el,n,name,path);if(n.href)el.href=n.href;if(n.action){el.dataset.action=n.action;el.dataset.id=n.id||'';}if(n.composerField){el.dataset.composerField=n.composerField;if(!n.composerField.startsWith('reply-')&&(commentDrafts.get(n.composerField)?.trim()||commentImages.has(n.composerField)))el.setAttribute('role','none');}if(n.field)el.id=n.field;if(n.anchor)el.id='anchor-'+n.anchor;if(n.submitFor){el.dataset.submitFor=n.submitFor;el.hidden=!n.submitFor.startsWith('reply-')&&!commentDrafts.get(n.submitFor)?.trim()&&!commentImages.has(n.submitFor);}if(n.role==='AXMenuItem')el.setAttribute('role','menuitem');if(n.fieldValue!==undefined){el.value=n.fieldValue;el.dataset.previousText=n.fieldValue;}bind?.(el,n,name,path);}}));
  if(searchTransition&&location.pathname.startsWith('/search/'))wrapSearchLayout();
 }
 function wrapSearchLayout(){
@@ -340,7 +344,7 @@ function connectionsNative(){
 function contentSearchNative(){
  const scene=structuredClone(axTemplates['suite-search-content']),q=new URLSearchParams(location.search).get('keywords')||new URLSearchParams(location.search).get('q')||'',list=axAt(scene,'0.5.1.0'),sample=list.children[0];
  const matches=s.posts.filter(p=>(p.text+' '+company(p.company)?.name).toLowerCase().includes(q.toLowerCase()));
- list.children=matches.slice(0,10).map(p=>{const row=structuredClone(sample),card=row.children[0];card.children[5]=axGroup([axText(p.text)]);decoratePostImages(row,p);axWalk(row,n=>{if(n.role==='AXButton'&&['Repost','Comment','Open reactions menu'].includes(n.title)){n.action='open-post';n.id=p.id;}if(n.role==='AXButton'&&String(n.title).startsWith('Reaction button state:')){n.title='Reaction button state: '+(p.reaction||'no reaction');n.action='like';n.id=p.id;}});return row;});paintNative(scene);
+ list.children=matches.slice(0,10).map(p=>{const row=structuredClone(sample),card=row.children[0];card.children[5]=axGroup([axText(p.text)]);decoratePostImages(row,p);axWalk(row,n=>{if(n.role==='AXButton'&&['Repost','Comment','Open reactions menu'].includes(n.title)){n.action='open-post';n.id=p.id;}if(n.role==='AXButton'&&String(n.title).startsWith('Reaction button state:')){n.title='Reaction button state: '+(p.reaction||'no reaction');n.action='like';n.id=p.id;}});inlineDiscussion(card,p);return row;});paintNative(scene);
 }
 
 function postArtwork(p){
@@ -348,23 +352,385 @@ function postArtwork(p){
  if(source&&!/^\/assets\/(logistics|agentic|learning|media|operations)\.svg$/.test(source))return source;
  return visualImage(p.id+' '+p.text,'scene');
 }
-function decoratePostImages(row,p){const author=person(p.author)||s.profile;const org=company(p.company||author.company);const identity=p.authorType==='company'?(org?.name||author.name):author.name;axReplace(row,{'Utana Agentic Technologies LLC':identity,'Aleksei Pupyshev':author.name});axWalk(row,n=>{if(p.authorType!=='company'&&org){for(const k of ['title','description','value']){const v=n[k];if(typeof v==='string'&&(v.trim()===org.name||v.startsWith('View company: '+org.name)||v.startsWith('Open control menu for post by '+org.name)))n[k]=v.replace(org.name,author.name);}}if(n.role==='AXLink'&&String(n.title).startsWith('View company: ')&&p.authorType!=='company'){n.title='View '+author.name+'’s profile';n.description=n.title;n.href='/in/'+(p.author==='me'?s.profile.slug:p.author)+'/';}if(n.role==='AXLink'&&String(n.title).trim()===identity&&p.authorType!=='company')n.href='/in/'+(p.author==='me'?s.profile.slug:p.author)+'/';});axWalk(row,n=>{if(n.role==='AXImage'&&/View image|No alternative|Image Preview/i.test(n.title||n.description||''))n.src=postArtwork(p);});}
+function decoratePostImages(row,p){const author=person(p.author)||s.profile;const org=company(p.company||author.company);const identity=p.authorType==='company'?(org?.name||author.name):author.name;axReplace(row,{'Utana Agentic Technologies LLC':identity,'Aleksei Pupyshev':author.name});axWalk(row,n=>{if(p.authorType!=='company'&&org){for(const k of ['title','description','value']){const v=n[k];if(typeof v==='string'&&(v.trim()===org.name||v.startsWith('View company: '+org.name)||v.startsWith('Open control menu for post by '+org.name)))n[k]=v.replace(org.name,author.name);}}if(['AXLink','AXImage'].includes(n.role)&&String(n.title).startsWith('View company: '+author.name)&&p.authorType!=='company'){n.title='View '+author.name+'’s profile';n.description=n.title;if(n.role==='AXLink')n.href='/in/'+(p.author==='me'?s.profile.slug:p.author)+'/';}if(n.role==='AXLink'&&String(n.title).trim()===identity&&p.authorType!=='company')n.href='/in/'+(p.author==='me'?s.profile.slug:p.author)+'/';});axWalk(row,n=>{if(n.role==='AXImage'&&/View image|No alternative|Image Preview/i.test(n.title||n.description||''))n.src=postArtwork(p);});}
 function trendingCompanies(){
  const scene=structuredClone(axTemplates['suite-feed-trending']),card=scene.children[0];
  const keywords=[...s.profile.skills,...s.profile.interests];
  const scores=s.companies.map(c=>({company:c,score:s.posts.filter(p=>(p.company||person(p.author)?.company)===c.id&&p.available&&keywords.some(k=>matches(k,p.text,c.industry))).length})).sort((a,b)=>b.score-a.score||a.company.id.localeCompare(b.company.id));
  const sample=card.children[2];card.children.splice(2,3,...scores.slice(0,3).map(({company:c})=>{const row=structuredClone(sample);axReplace(row,{'DHL Global Forwarding':c.name,'Transportation, Logistics, Supply Chain and Storage':c.industry});row.href='/company/'+c.id+'/home/';const button=row.children[5];button.title=c.following?'Following, click to unfollow '+c.name:'Follow '+c.name;button.description=button.title;button.action='follow';button.id=c.id;return row;}));card.children.at(-1).href='/search/results/companies/?keywords='+encodeURIComponent(s.profile.industry);return scene;
 }
+let replyTarget=null, optionsTarget=null, feedRecent=false;
+const expandedReplies=new Set();
+const shownComments=new Map(), commentSort=new Map(), commentDrafts=new Map();
+const axButton=(title,action,id)=>({role:'AXButton',title,action,id});
+const commentImages = new Map();
+const commentMentions = new Map();
+let memberMenuPost = null;
+let shareRecipient = null;
+
+function mentionText(text) {
+  return (text.match(/^\s+|\S(?:[\s\S]*\S)?|\s+$/g)||[]).map(axText);
+}
+function richText(record) {
+  const nodes = [];
+  let end = 0;
+  for (const mention of record.mentions || []) {
+    const organization = company(mention.id);
+    const entity = organization || person(mention.id);
+    if (!entity || record.text.slice(mention.start, mention.start + entity.name.length) !== entity.name) continue;
+    if (end < mention.start) nodes.push(...mentionText(record.text.slice(end, mention.start)));
+    nodes.push({role:'AXLink', title:organization?'View company: '+entity.name:'View '+entity.name+'’s profile', href:organization ? '/company/'+entity.id+'/home/' : '/in/'+entity.id+'/', children:[axGroup([axGroup([axText(entity.name)])])]});
+    end = mention.start + entity.name.length;
+  }
+  if (!record.mentions?.length) return [axText(record.text)];
+  nodes.push(...mentionText(record.text.slice(end)));
+  return nodes;
+}
+
+function editorMentions(field) {
+  if (field === 'post-text') return postDraft.mentions ??= [];
+  if (!commentMentions.has(field)) commentMentions.set(field, []);
+  return commentMentions.get(field);
+}
+
+function updateMentionChoices(input) {
+  document.getElementById('mention-choices')?.remove();
+  const mentions = editorMentions(input.id);
+  const old = input.dataset.previousText ?? '';
+  const value = input.value;
+  let prefix = 0, tail = 0;
+  while (prefix < old.length && prefix < value.length && old[prefix] === value[prefix]) prefix++;
+  while (tail < old.length-prefix && tail < value.length-prefix && old.at(-1-tail) === value.at(-1-tail)) tail++;
+  for (let i=mentions.length-1; i>=0; i--) {
+    const m = mentions[i], entity = company(m.id) || person(m.id);
+    if (m.start >= old.length-tail) m.start += value.length-old.length;
+    else if (!entity || m.start+entity.name.length > prefix) mentions.splice(i,1);
+  }
+  input.dataset.previousText = value;
+  const caret = input.selectionStart;
+  const match = /(?:^|\s)@([^@\n]{1,60})$/.exec(value.slice(0,caret));
+  if (!match) return;
+  const choices = [...s.people,...s.companies].filter(entity=>entity.name.toLowerCase().includes(match[1].toLowerCase())).slice(0,8);
+  if (!choices.length) return;
+  const box=document.createElement('div');
+  box.id='mention-choices';box.setAttribute('role','list');box.setAttribute('aria-label','Mention suggestions');
+  const group=document.createElement('div'), rows=document.createElement('div');
+  group.setAttribute('role','group');rows.setAttribute('role','group');group.append(rows);box.append(group);
+  for (const entity of choices) {
+    const option = document.createElement('button');
+    option.type='button';option.textContent=entity.name;
+    option.setAttribute('aria-label',entity.name+' '+(entity.industry?'Company • '+entity.industry:(entity.connection==='connected'?'1st':entity.degree||'2nd')+' • '+entity.role));
+    option.addEventListener('click',()=>{
+      const start = caret-match[1].length-1;
+      input.setRangeText(entity.name+' ',start,caret,'end');
+      input.dispatchEvent(new Event('input',{bubbles:true}));
+      mentions.push({id:entity.id,start});
+      mentions.sort((a,b)=>a.start-b.start);
+      input.focus();
+    });
+    const row=document.createElement('div');row.setAttribute('role','group');row.append(option);rows.append(row);
+  }
+  let portal=document.querySelector('[data-axpath="0.6"]');
+  if(input.id==='post-text'){
+    const root=document.querySelector('[data-axpath="0"]');
+    portal=root.querySelector(':scope > [data-mention-portal]');
+    if(!portal){portal=document.createElement('div');portal.setAttribute('role','group');portal.dataset.mentionPortal='';root.append(portal);}
+  }
+  if(portal)portal.append(box);else input.after(box);
+  const rect=input.getBoundingClientRect();
+  box.style.left=Math.max(4,Math.min(rect.left,innerWidth-box.offsetWidth-4))+'px';
+  box.style.top=(innerHeight-rect.bottom>=box.offsetHeight?rect.bottom:Math.max(4,rect.top-box.offsetHeight))+'px';
+}
+
+function bindSocialCard(card,post) {
+  // Preserve the original control positions until the menu is opened.
+  const trigger=card.children.find(n=>n.title?.startsWith('Open control menu for post by'));
+  if(trigger && !trigger.action){
+    trigger.title='Open control menu for post by '+postByline(post);
+    trigger.description=trigger.title; trigger.action='member-menu'; trigger.id=post.id;
+    if(memberMenuPost===post.id){
+      const menu=structuredClone(axTemplates['member-menu']);
+      axReplace(menu,{'Utana Agentic Technologies LLC':postByline(post)});
+      axWalk(menu,n=>{
+        if(n.title==='Copy link to post') Object.assign(n,{action:'copy-member-post',id:post.id});
+        if(n.title==='Not interested') Object.assign(n,{action:'hide-post',id:post.id});
+      });
+      card.children.splice(card.children.indexOf(trigger)+1,0,menu);
+    }
+  }
+  axWalk(card,n=>{
+    if(n.title==='Send' && ['AXLink','AXButton'].includes(n.role))Object.assign(n,{action:'share-post',id:post.id});
+    if(n.title==='Not interested' && n.role==='AXMenuItem')Object.assign(n,{action:'hide-post',id:post.id});
+  });
+  if(post.mentions?.length){
+    axWalk(card,n=>{if(n.role==='AXGroup' && n.children?.some(c=>c.role==='AXStaticText' && c.value===post.text))n.children=richText(post);});
+  }
+}
+function postByline(post) {
+  return (post.authorType==='company'?company(post.company):person(post.author))?.name || 'Member';
+}
+function sharePost(postId,query=''){
+  const post=s.posts.find(p=>p.id===postId);
+  const scene=structuredClone(axTemplates['share-dialog']);
+  axReplace(scene,{'Utana Agentic Technologies LLC':postByline(post)});
+  const list=axAt(scene,'0.2.0'), sample=list.children[3];
+  const contacts=s.people.filter(p=>p.connection==='connected' && matches(query,p.name,p.role));
+  list.children.splice(3);
+  for(const contact of contacts){
+    const row=structuredClone(sample);
+    row.title=contact.name; row.description=contact.name;
+    row.children[0].children=[axText(contact.name)];row.children[1].children=[axText(contact.role)];
+    row.action='choose-recipient';row.id=postId+'|'+contact.id;
+    const checkbox=axAt(row,'2.0');checkbox.selected=shareRecipient===contact.id;
+    if(shareRecipient===contact.id)list.children[2].children=[row];
+    else list.children.push(row);
+  }
+  if(shareRecipient)axAt(scene,'0.2').children.splice(1,1,axGroup([{role:'AXTextArea',title:'Write a message…',field:'share-note'},axGroup([])]),axButton('Send','deliver-post',postId));
+  paintNative(scene,(el,n,name,path)=>{
+    if(n.role==='AXCheckBox')el.checked=Boolean(n.selected);
+    if(path==='0.2.0.1.1'){
+      el.setAttribute('aria-label','Search connections');el.value=query;
+      el.oninput=()=>{sharePost(postId,el.value);document.querySelector('[aria-label="Search connections"]').focus();};
+    }
+    if(name==='Dismiss')el.dataset.action='native-close';
+    if(name==='Copy link to post'){el.dataset.action='copy-member-post';el.dataset.id=postId;}
+  });
+  nativeOverlay='share';
+}
+
+const companyTopics=['Service request','Request a demo','Support','Careers','Other'];
+function companyMessage(id){
+  if ((s.messages || []).some(message => message.recipient === id)) {
+    companyContentNative(id,'home',true);
+    return;
+  }
+  const scene=structuredClone(axTemplates['company-message']);
+  axReplace(scene,{'Utana Agentic Technologies LLC':company(id).name});
+  const fields=axAt(scene,'0.2.0').children;
+  fields.splice(6,0,axGroup([{role:'AXTextArea',title:'Compose message*',field:'company-message'},axGroup([])]));
+  paintNative(scene,(el,n,name,path)=>{
+    if(name==='Conversation topic*' && el.tagName==='SELECT'){
+      el.id='company-topic';el.options[0].value='';
+      for(const topic of companyTopics)el.add(new Option(topic,topic));
+    }
+    if(path==='0.2.0.9.0')el.dataset.messageCount='';
+    if(name==='Send message'){el.dataset.action='deliver-company';el.dataset.id=id;}
+    if(name==='Dismiss')el.dataset.action='native-close';
+  });
+  nativeOverlay='company-message';
+}
+
+function messagingNative(recipient) {
+  const all = s.messages || [];
+  const contacts = [...new Set(all.slice().reverse().map(m=>m.recipient))];
+  const selected = recipient || contacts[0];
+  const entity = id=>company(id)||person(id);
+  const group = (...children)=>axGroup(children);
+  const heading = title=>({role:'AXHeading',title,children:[axText(title)]});
+  const threadURL = id=>'/messaging/?recipient='+encodeURIComponent(id);
+  const list = {role:'AXList',title:'Conversation List',children:[group()]};
+  for(const id of contacts) {
+    const last=all.filter(m=>m.recipient===id).at(-1);
+    const summary=last.post?'You sent a post':'You: '+last.text;
+    const title=heading(entity(id)?.name || id);
+    title.action='open-thread';title.id=id;
+    const row=group(group(group(group(group(),title,group(),axText(last.at.slice(0,10)),group(axText(summary))))));
+    row.action='open-thread';row.id=id;
+    list.children.push(row);
+  }
+  const messages={role:'AXList',children:[group()]};
+  for(const m of all.filter(m=>m.recipient===selected)){
+    const post=s.posts.find(p=>p.id===m.post);
+    const author={role:'AXLink',title:s.profile.name,href:'/in/'+s.profile.slug+'/'};
+    const body=group(group(axText(m.text)),group());
+    const contents=group(author,group(author),body);
+    if(post){
+      const href='/feed/update/'+post.id+'/', by=postByline(post);
+      const postLink=(title)=>({role:'AXLink',title,href,children:[axText(title)]});
+      contents.children.push(group(group(postLink(by+', graphic.'),group(postLink('View: '+by)),group(postLink(post.text)))));
+    }
+    messages.children.push(group(group(),axText(s.profile.name+' sent a message'),contents));
+  }
+  const name=entity(selected)?.name||'';
+  const titleLink={role:'AXLink',title:name,href:threadURL(selected||''),children:[heading(name)]};
+  const thread=group(group(group(group(group(titleLink)),group(),group(group(messages)))));
+  const inbox=group(heading('Messaging'),group(),group(),group(),group(),group(),group(group(),group(list)),thread);
+  const navBar=group({role:'AXLink',title:'Home',href:'/feed/'});
+  const shell=group(group(),group(),group(),group(),group(group(),navBar,group(group(inbox))));
+  paintNative({role:'AXWebArea',children:[shell]},(el,n)=>{
+    if(n.action==='open-thread' && n.role==='AXGroup' && n.id){el.tabIndex=0;el.onkeydown=e=>{if(e.key==='Enter')go(threadURL(n.id));};}
+  });
+}
+
+function employerSite(c,job){
+  const website=c.website || 'https://'+c.name.toLowerCase().replace(/[^a-z0-9]+/g,'-')+'.example';
+  // Reserved fixture domains have their own navigable employer pages on localhost.
+  const url=new URL(website);
+  if(url.hostname.endsWith('.example') || url.hostname.endsWith('.test'))
+    return '/sites/'+c.id+'/'+(job?'careers/'+job.id+'/':'');
+  return job?.applyUrl || website;
+}
+function employerPage(parts){
+  const c=company(parts[1]),job=s.jobs.find(j=>j.id===parts[3] && j.company===c?.id);
+  if(!c)return '<section>Company unavailable</section>';
+  return '<section class="wide card"><h1>'+esc(c.name)+'</h1><p>'+esc(c.about)+'</p>'+
+    (job?'<h2>'+esc(job.title)+'</h2><p>'+esc(job.description)+'</p>':'<h2>Careers</h2>'+s.jobs.filter(j=>j.company===c.id&&!j.closed).map(j=>link(j.title,employerSite(c,j))).join('<br>'))+'</section>';
+}
+
+function attachCommentImage(field){
+  const input=document.createElement('input');input.type='file';input.accept='image/*';
+  input.onchange=async()=>{
+    try {
+      const file=input.files[0];if(!file)return;
+      if(!file.type.startsWith('image/')||file.size>5000000)throw Error('Choose an image under 5 MB');
+      commentImages.set(field,{name:file.name,type:file.type,size:file.size,data:await readFileData(file)});
+      render();
+    } catch(error){fail(error);}
+  };
+  input.click();
+}
+
+function commentComposer(post,replyKey){
+ const field=replyKey?'reply-'+replyKey:'comment-'+post.id;
+ const editor=structuredClone(axAt(axTemplates['suite-own-post'],'0.5.0.1.0.0.12'));
+ const input=axAt(editor,'1.0');
+ input.field=field;
+ input.fieldValue=commentDrafts.get(field)||'';
+ const send=axButton(replyKey?'Reply':'Comment',replyKey?'reply-send':'comment-send',replyKey||post.id);
+ const attachment=commentImages.get(field);
+ axWalk(editor,n=>{if(n.title==='Share photo'){n.action='comment-photo';n.id=field;}});
+ if(attachment)editor.children.splice(2,0,axGroup([{role:'AXLink',title:'',children:[axGroup([{role:'AXImage',title:'Preview',src:attachment.data}])]},axButton('Dismiss','remove-comment-photo',field)]));
+ editor.children.push({...axGroup([send]),submitFor:field});
+ editor.composerField=field;
+ return editor;
+}
+function commentOptions(comment,key,name){
+ const organization=comment.authorType==='company';
+ const author=organization?company(comment.author):person(comment.author);
+ const item=(title,action)=>({role:'AXMenuItem',title,action,id:key,children:[axGroup([axText(title)])]});
+ const items=[item('Copy link to comment','copy-comment')];
+ if(comment.author==='me')items.push(item('Edit','comment-edit'),item('Delete','comment-delete'));
+ else{
+  if(!organization)items.push(item('Message '+name,'message-comment-author'));
+  items.push(item((author?.following?'Unfollow ':'Follow ')+name,'follow-comment-author'),
+   item('Block '+name,'comment-block'),item('Seems like AI slop','comment-feedback'),item('Report comment','comment-report'),item('I don’t want to see this','comment-hide'));
+ }
+ let menu={role:'AXMenu',children:items};
+ for(let i=0;i<5;i++)menu=axGroup([menu]);
+ return menu;
+}
+function visibleComment(c){return !c.hidden&&!(c.authorType==='company'?company(c.author):person(c.author))?.blocked;}
+let sortingPost=null;
+const sortLabels={'Most relevant':'See most relevant comments','Popular':'See comments with the most reactions and replies','In network':'Only see comments from people in your network','Most recent':'See all comments, the most recent comments are first'};
+function sortControls(id){
+ const button=axButton(commentSort.get(id)||'Most relevant','comment-sort',id);
+ if(sortingPost!==id)return [button];
+ const items=Object.entries(sortLabels).map(([title,detail])=>({role:'AXMenuItem',title:title+' '+detail,action:'select-comment-sort',id:id+'|'+title,children:[axGroup([axText(title)]),axGroup([axText(detail)])]}));
+ let menu={role:'AXMenu',children:items};
+ for(let i=0;i<4;i++)menu=axGroup([menu]);
+ return [button,menu];
+}
+function threadRows(post,limit=Infinity){
+ const entries=post.comments.map((c,i)=>({comment:c,key:post.id+'|'+(c.id||'legacy-'+i)}));
+ const rows=[];
+ const showEntry=entry=>visibleComment(entry.comment)||hiddenCommentFeedback.has(entry.key);
+ function append({comment,key}){
+  if(hiddenCommentFeedback.has(key)){
+   rows.push(axGroup([axGroup([axText('Comment hidden for you')]),axGroup([axText('Your feedback helps improve the feed')]),axButton('Comment hidden for you. Your feedback helps improve the feed. Undo','comment-unhide',key)]));
+   return;
+  }
+  if(!visibleComment(comment))return;
+  const organization=comment.authorType==='company';
+  const author=organization?company(comment.author):person(comment.author),name=author?.name||'Member',slug=comment.author==='me'?s.profile.slug:comment.author;
+  const href=organization?'/company/'+slug+'/home/':'/in/'+slug+'/',label=organization?'View company: '+name:'View '+name+'’s profile';
+  const time=new Date(comment.at);
+  const follow=axButton((author?.following?'Following ':'Follow ')+name,'follow-comment-author',key);
+  const options=axButton('View more options for '+name+(/[sS]$/.test(name)?'’':'’s')+' comment.','comment-options',key);
+  const reply=axButton('Reply','reply-open',key);
+  const replies=entries.filter(x=>x.comment.parent===key.split('|')[1]&&showEntry(x));
+  const children=[
+   {role:'AXLink',href,children:[axGroup([{role:'AXImage',title:label}])]},
+   {role:'AXLink',title:[name,author?.role].filter(Boolean).join(' '),href,children:[axGroup([axText(name)]),axGroup([axText(author?.role)])]},
+   axGroup([axText(time.toLocaleDateString('en-GB',{timeZone:'Asia/Dubai'}))])
+  ];
+  if(comment.author!=='me' && author?.connection!=='connected')children.push(follow);
+  children.push(options);
+  if(optionsTarget===key)children.push(commentOptions(comment,key,name));
+  children.push(axGroup(richText(comment)));
+  if(comment.image)children.push({role:'AXLink',title:'',action:'view-comment-image',id:key,children:[axGroup([{role:'AXImage',title:'Image shared by '+name+', no description available',src:comment.image.data}])]});
+  const kind=comment.reaction||(comment.liked?'Like':'no reaction');
+  const count=(comment.otherReactions||0)+(kind==='no reaction'?0:1);
+  const total=comment.otherReactions?(' '+count+(count===1?' reaction':' reactions')):'';
+  children.push(
+   axButton('Reaction button state: '+kind+total,'comment-like',key),
+   axButton('Open reactions menu','comment-reactions',key),
+   {...reply,title:replies.length?'Reply '+replies.length:'Reply',children:[reply]}, {role:'AXLink',title:'',href:'/feed/update/'+post.id+'/?comment='+encodeURIComponent(key.split('|')[1])});
+  children.at(-1).anchor=key;
+  const row=axGroup(children);
+  rows.push(replyTarget===key||comment.parent||replies.length?axGroup([row]):row);
+  if(replyTarget===key)rows.push(commentComposer(post,key));
+  if(replies.length>1 && !expandedReplies.has(key)){
+    rows.push(axGroup([axGroup([axButton('See previous replies','expand-replies',key)])]));
+    append(replies.at(-1));
+  }else for(const entry of replies)append(entry);
+ }
+ let roots=entries.filter(x=>!x.comment.parent&&showEntry(x));
+ if(commentSort.get(post.id)==='In network')roots=roots.filter(x=>x.comment.author==='me'||person(x.comment.author)?.connection==='connected');
+ if(commentSort.get(post.id)==='Popular')roots.sort((a,b)=>Number(Boolean(b.comment.reaction))-Number(Boolean(a.comment.reaction)));
+ if(commentSort.get(post.id)==='Most recent')roots=roots.slice().sort((a,b)=>b.comment.at.localeCompare(a.comment.at));
+ for(const entry of roots.slice(0,limit))append(entry);
+ return rows;
+}
+function inlineDiscussion(card,post){
+ bindSocialCard(card,post);
+ const control=card.children.find(n=>n.role==='AXButton'&&n.title==='Comment');
+ if(!control)return;
+ Object.assign(control,{action:'comment',id:post.id});
+ const editorIndex=card.children.findIndex(n=>n.role==='AXGroup'&&n.children?.some(c=>c.title==='Show Emoji Picker'));
+ if(editorIndex>=0)card.children.splice(editorIndex,1);
+ const count=post.comments.filter(visibleComment).length;
+ if(!openComments.has(post.id)){
+  card.children.push(axButton(count+(count===1?' comment':' comments'),'comment',post.id));
+  return;
+ }
+ card.children.push(axGroup([commentComposer(post)]));
+ const roots=post.comments.filter((c,i)=>!c.parent&&(visibleComment(c)||hiddenCommentFeedback.has(post.id+'|'+(c.id||'legacy-'+i)))).length;
+ if(roots>1)card.children.push(...sortControls(post.id));
+ const limit=shownComments.get(post.id)||2;
+ card.children.push(axGroup(roots?threadRows(post,limit):[axText('No comments yet.')]));
+ if(roots>limit)card.children.push(axGroup([axButton('See '+(roots-limit)+' more comments','more-comments',post.id)]));
+}
+function detailDiscussion(scene,post){
+ const main=axAt(scene,'0.5.0.1.0'),card=main.children[0];
+ bindSocialCard(card,post);
+ const index=card.children.findIndex(n=>n.role==='AXGroup'&&n.children?.some(c=>c.title==='Show Emoji Picker'));
+ if(index>=0)card.children[index]=commentComposer(post);
+ const rows=threadRows(post);
+ if(post.comments.filter((c,i)=>visibleComment(c)||hiddenCommentFeedback.has(post.id+'|'+(c.id||'legacy-'+i))).length>1)rows.unshift(...sortControls(post.id));
+ main.children.splice(2,main.children.length,...rows);
+ const comment=new URLSearchParams(location.search).get('comment');
+ if(comment)requestAnimationFrame(()=>document.getElementById('anchor-'+post.id+'|'+comment)?.scrollIntoView({block:'center'}));
+}
+function commentRef(key){
+ const [post,comment]=key.split('|');
+ const record=s.posts.find(p=>p.id===post)?.comments.find((c,i)=>(c.id||'legacy-'+i)===comment);
+ if(!record)throw Error('Comment unavailable');
+ return {post,comment,record};
+}
+function hiddenPostRow(id){
+ const text="Post hidden in feed. You'll get less like this.";
+ return axGroup([axGroup([axText(text)]),axButton(text+', Undo','unhide-post',id)]);
+}
 function feedNative(){
  const scene=structuredClone(axTemplates['suite-feed']),posts=axAt(scene,'0.5.0.1.0');
  const shell=posts.children[0],sample=axAt(axTemplates.post,'0.5.0.1.0.0');
- posts.children=[shell,...s.posts.slice(0,20).map(p=>{const row=structuredClone(sample);axReplace(row,{'Aleksei Pupyshev':person(p.author)?.name||s.profile.name,'Utana Agentic Technologies LLC':p.authorType==='company'?(company(p.company)?.name||'Company'):(person(p.author)?.name||s.profile.name)});row.children[6]=axGroup([axText(p.text)]);axWalk(row,n=>{if(n.role==='AXButton'&&String(n.title).startsWith('Reaction button state:')){n.title='Reaction button state: '+(p.reaction||'no reaction');n.action='like';n.id=p.id;}if(['Repost','Comment','Open reactions menu'].includes(n.title)){n.action='open-post';n.id=p.id;}});decoratePostImages(row,p);return axGroup([row]);})];
+ posts.children=[shell,axGroup([axButton('Sort by: '+(feedRecent?'Recent':'Top'),'feed-sort','')]),...(feedRecent?s.posts.slice().sort((a,b)=>Date.parse(b.at)-Date.parse(a.at)):s.posts).filter(p=>p.id===hiddenPostFeedback||!s.hiddenPosts?.includes(p.id)).slice(0,20).map(p=>{if(p.id===hiddenPostFeedback)return hiddenPostRow(p.id);const row=structuredClone(sample);axReplace(row,{'Aleksei Pupyshev':person(p.author)?.name||s.profile.name,'Utana Agentic Technologies LLC':p.authorType==='company'?(company(p.company)?.name||'Company'):(person(p.author)?.name||s.profile.name)});row.children[6]=axGroup([axText(p.text)]);axWalk(row,n=>{if(n.role==='AXButton'&&String(n.title).startsWith('Reaction button state:')){n.title='Reaction button state: '+(p.reaction||'no reaction');n.action='like';n.id=p.id;}if(['Repost','Comment','Open reactions menu'].includes(n.title)){n.action=n.title==='Comment'?'comment':'open-post';n.id=p.id;}});decoratePostImages(row,p);inlineDiscussion(row,p);return axGroup([row]);})];
  if(s.feedRecommendations!==false)posts.children.splice(2,0,trendingCompanies());
  paintNative(scene,(el,n,name)=>{if(name==='Start a post')el.dataset.action='compose';if(name==='Photo')el.dataset.action='compose-photo';});
 }
 function composerNative(){
  nativeOverlay='composer';const scene=structuredClone(axTemplates[postDraft.image?'suite-composer-uploaded':'suite-composer']);
- paintNative(scene,(el,n,name)=>{if(n.role==='AXTextArea'){el.id='post-text';el.value=postDraft.text||'';el.maxLength=3000;}const a={'Dismiss':'composer-dismiss','Scheduled':'schedule','Media':'media','Post':'publish','Post to Anyone':'audience','Edit':'media','Close':'remove-image'}[name];if(a)el.dataset.action=a;});
+ paintNative(scene,(el,n,name)=>{if(n.role==='AXTextArea'){el.id='post-text';el.value=postDraft.text||'';el.dataset.previousText=el.value;el.maxLength=3000;}const a={'Dismiss':'composer-dismiss','Scheduled':'schedule','Media':'media','Post':'publish','Post to Anyone':'audience','Edit':'media','Close':'remove-image'}[name];if(a)el.dataset.action=a;});
  if(postDraft.image){
   const preview=document.querySelector('[data-axpath="0.1.1.2.0"]');
   if(preview) addDecoration(preview,postDraft.image.data,320);
@@ -398,13 +764,21 @@ const searchMatches=matches;
 function searchAllNative(){
  const scene=structuredClone(axTemplates['suite-search-all']),q=new URLSearchParams(location.search).get('keywords')||new URLSearchParams(location.search).get('q')||'';
  const body=axAt(scene,'0.5.1.1.0');
+ // Saved search contexts can rank verticals differently. The logistics topic
+ // has a different first row of filters from the default member/company search.
+ const ranked=s.searchVerticals?.[fold(q)];
+ if(ranked){
+  const filters=axAt(scene,'0.5.0.0');
+  const rank=node=>ranked.indexOf(axAt(node,'0.0')?.title?.replace('Filter by ',''));
+  filters.children.sort((a,b)=>(rank(a)<0?ranked.length:rank(a))-(rank(b)<0?ranked.length:rank(b)));
+ }
  const people=s.people.filter(p=>searchMatches(q,p.name,p.role,p.city,p.about,(p.skills||[]).join(' '),(p.interests||[]).join(' '),company(p.company)?.name));
  const companies=s.companies.filter(c=>searchMatches(q,c.name,c.industry,c.about,c.location));
  const posts=s.posts.filter(p=>searchMatches(q,p.text,company(p.company)?.name));
  const jobs=s.jobs.filter(j=>searchMatches(q,j.title,j.city,j.description,company(j.company)?.name));
  const personRow=p=>{const row=structuredClone(axAt(axTemplates['suite-search-people'],'0.5.1.0.0.0.0'));axReplace(row,{'Fatmah Alqaisi':p.name,'Co-Founder & Chief Operating Officer | Agentic AI Solutions & AI-Native Transformation | Master’s & Bachelor’s Degrees in Business':p.role,'Dubai, United Arab Emirates':p.city+', '+(p.country||'United Arab Emirates')});axWalk(row,n=>{if(n.role==='AXLink'){if(String(n.title).startsWith('Invite ')){if(p.connection==='pending'){n.title='Pending, click to withdraw invitation sent to '+p.name;n.description=n.title;n.action='pending';axWalk(n,c=>{if(c.role==='AXStaticText'&&c.value==='Connect')c.value='Pending';});}else if(p.connection==='connected'){n.title='Message';n.description='Message';n.action='message';axWalk(n,c=>{if(c.role==='AXStaticText'&&c.value==='Connect')c.value='Message';});}else n.action='connect';n.id=p.id;}else n.href='/in/'+p.id+'/';}});return row;};
  body.children[2].children=people.slice(0,3).map(personRow);body.children[19].children=people.slice(3,10).map(personRow);
- body.children[7].children=posts.slice(0,3).map(p=>{const row=structuredClone(axAt(axTemplates.post,'0.5.0.1.0.0'));row.children[6]=axGroup([axText(p.text)]);decoratePostImages(row,p);axWalk(row,n=>{if(n.role==='AXButton'&&['Repost','Comment','Open reactions menu'].includes(n.title)){n.action='open-post';n.id=p.id;}if(n.role==='AXButton'&&String(n.title).startsWith('Reaction button state:')){n.title='Reaction button state: '+(p.reaction||'no reaction');n.action='like';n.id=p.id;}});return axGroup([row]);});
+ body.children[7].children=posts.slice(0,3).map(p=>{const row=structuredClone(axAt(axTemplates.post,'0.5.0.1.0.0'));row.children[6]=axGroup([axText(p.text)]);decoratePostImages(row,p);axWalk(row,n=>{if(n.role==='AXButton'&&['Repost','Comment','Open reactions menu'].includes(n.title)){n.action='open-post';n.id=p.id;}if(n.role==='AXButton'&&String(n.title).startsWith('Reaction button state:')){n.title='Reaction button state: '+(p.reaction||'no reaction');n.action='like';n.id=p.id;}});inlineDiscussion(row,p);return axGroup([row]);});
  body.children[15].children=companies.slice(0,3).map(c=>{const row=structuredClone(axAt(axTemplates['suite-search-companies'],'0.5.1.0.0.1'));axReplace(row,{'Utana Agentic Technologies LLC':c.name,'Artificial Intelligence':c.industry,'Dubai, Creek Harbour':c.location});row.href='/company/'+c.id+'/posts/';row.children[0].children[4]=axGroup([axText(c.about||'')]);axWalk(row,n=>{if(n.role==='AXLink')n.href=row.href;if(n.role==='AXButton'){n.title=c.following?'Following, click to unfollow '+c.name:'Follow '+c.name;n.action='follow';n.id=c.id;}});return row;});
  for(let i=0;i<3;i++){const j=jobs[i];body.children[10+i]=j?{role:'AXLink',title:j.title,href:'/jobs/view/'+j.id+'/',children:[axText(j.title),axGroup([axText(company(j.company)?.name||'')]),axGroup([axText(j.city)])]}:axGroup(i===0?[axText('No matching jobs')]:[]);}
  for(const [i,type]of [[3,'people'],[8,'content'],[13,'jobs'],[16,'companies']])body.children[i].href=type==='jobs'?'/jobs/search-results/?keywords='+encodeURIComponent(q):'/search/results/'+type+'/?keywords='+encodeURIComponent(q);
@@ -466,14 +840,50 @@ function searchNative(kind){
  if(kind==='people'){const results=axAt(scene,'0.5.1.0.0.0');if(!results.children.length)results.children=[axGroup([axText('No people found.')])];if(peopleFilter==='all')axAt(scene,'0.5').children[2]=peopleMenuScene();else if(peopleFilter)axAt(scene,'0.5.0.0').children.splice(peopleFilter==='locations'?5:6,0,peopleQuickMenu(peopleFilter));}
  paintNative(scene,(el,n,name,path)=>{if(kind==='people')bindPeopleFilters(el,n,name,path);if(kind==='people'&&n.role==='AXCheckBox'&&/Filter by [123]/.test(name)){const degree=name.split(' ')[2],params=new URLSearchParams(location.search);el.checked=filterValues(params,'degree').includes(degree);el.addEventListener('change',()=>{toggleFilter(params,'degree',degree,el.checked);applyFilterURL(params,'/search/results/people/');});}if(kind==='companies'&&path.match(/^0\.5\.1\.0\.0\.\d+\.0\.0$/)){const id=company(el.textContent)?.id||s.companies.find(c=>c.name===el.textContent)?.id||el.textContent;addDecoration(el,visualImage('company:'+id,'logo'),48);}});
 }
-function companyContentNative(id,tab){
+let companyThreadToolbar=null;
+window.addEventListener('scroll',()=>{
+ const match=location.pathname.match(/^\/company\/([^/]+)\/posts\/?$/);
+ if(!match||companyMenuPost)return;
+ const id=match[1],header=document.querySelector('[aria-label="Primary content"]');
+ if(!header?.firstElementChild)return;
+ const bottom=header.firstElementChild.getBoundingClientRect().bottom;
+ const next=bottom<0?id:bottom>140?null:companyThreadToolbar;
+ if(next!==companyThreadToolbar){
+  companyThreadToolbar=next;
+  // Leave active editors and keyboard targets mounted while the page scrolls.
+  const main=app.querySelector('[data-ax-main]'),bar=main?.querySelector(':scope > [role=toolbar]');
+  if(bar&&!next)bar.remove();
+  if(main&&!bar&&next){
+   const toolbar=structuredClone(axAt(axTemplates['suite-company-menu'],'0.5.0'));
+   axReplace(toolbar,{'Utana Agentic Technologies LLC':company(id).name});
+   const [el]=renderAX(axGroup([toolbar]),{profile:s.profile,bind:(node,n,name)=>{
+    if(n.role==='AXLink'&&['Home','About','Posts','Jobs','People'].includes(name))node.href='/company/'+id+'/'+name.toLowerCase()+'/';
+   }});
+   main.prepend(el);
+  }
+ }
+},{passive:true});
+function companyContentNative(id,tab,showConversation=false){
  const c=company(id),scene=structuredClone(axTemplates[tab==='home'?'suite-company-home':'suite-company-posts']);
  const mutual=s.people.find(p=>p.connection==='connected'&&p.company===id);const header=axAt(scene,'0.5.0.0.0.0');header.children=structuredClone(axAt(axTemplates[c.following?'company':'company-unfollowed'],'0.5.0.0.0.0').children);if(mutual){const row=structuredClone(axAt(axTemplates['suite-company-home'],'0.5.0.0.0.0.9'));axReplace(row,{'Aleksei':mutual.name.split(' ')[0]});header.children.splice(c.following?9:8,0,row);}
  axReplace(scene,{'Utana Agentic Technologies LLC':c.name});const offset=c.following?1:0;axSet(scene,'0.5.0.0.0.0.'+(3+offset),c.tagline||c.about);axSet(scene,'0.5.0.0.0.0.'+(4+offset),c.industry);axSet(scene,'0.5.0.0.0.0.'+(5+offset),c.location);
+ if(showConversation){
+  const group=(...children)=>axGroup(children);
+  const title={role:'AXHeading',title:c.name,children:[{role:'AXLink',title:c.name,href:'/messaging/?recipient='+id,children:[axText(c.name)]}]};
+  const history=(s.messages||[]).filter(m=>m.recipient===id).map(m=>axGroup([axText(m.text)]));
+  const editor={role:'AXTextArea',title:'Write a message…',field:'company-followup'};
+  const compose=group(group(group(group(editor))),axButton('Send','send-company-followup',id));
+  const panel=group(group(group(),axButton('Close conversation','native-close'),title),group(group(),group(...history),compose));
+  axAt(scene,'0.7').children=[group(),group(group(group(group(),group(panel))))];
+ }
  // Keep captured card hierarchy; each card is populated from the simulation world.
  if(tab==='home'){const about=axAt(scene,'0.5.0.0.1.0.1');about.children=[axText(c.about)];}
- else {const rows=axAt(scene,'0.5.0.0.3'),samples=rows.children.slice(1);const posts=s.posts.filter(p=>p.company===id||person(p.author)?.company===id);rows.children=[rows.children[0],...posts.map((p,i)=>{const row=structuredClone(samples[Math.min(i,samples.length-1)]),card=row.children[0],text=card.children[i===0?4:6];if(text)text.children=[axText(p.text)];axWalk(row,n=>{if(n.role==='AXButton'){const title=n.title||'';if(title.startsWith('Reaction button state:')){n.title='Reaction button state: '+(p.reaction||'no reaction');n.action='like';n.id=p.id;}if(title==='Repost'){n.action='open-post';n.id=p.id;}if(title==='Comment'){n.action='open-post';n.id=p.id;}if(title.startsWith('Open control menu for post by')){n.action='company-post-menu';n.id=p.id;}}});if(companyMenuPost===p.id){const menu=structuredClone(axAt(axTemplates['suite-company-menu'],'0.5.1.0.3.2.0.4'));axWalk(menu,n=>{if(n.title==='Copy link to post'){n.action='copy-company-post';n.id=p.id;}});card.children.splice(4,0,menu);}decoratePostImages(row,p);return row;})];}
- if(companyMenuPost&&tab==='posts')axAt(scene,'0.5').children.unshift(structuredClone(axAt(axTemplates['suite-company-menu'],'0.5.0')));
+ else {const rows=axAt(scene,'0.5.0.0.3'),samples=rows.children.slice(1);const posts=s.posts.filter(p=>p.company===id||person(p.author)?.company===id);rows.children=[rows.children[0],...posts.map((p,i)=>{const original=i===0||p.authorType==='company',row=structuredClone(samples[original?0:Math.min(i,samples.length-1)]),card=row.children[0],text=card.children[original?4:6];if(text)text.children=[axText(p.text)];if(!c.following&&original)card.children.splice(3,0,axButton('Follow '+c.name,'follow',c.id));axWalk(row,n=>{if(n.role==='AXButton'){const title=n.title||'';if(title.startsWith('Reaction button state:')){n.title='Reaction button state: '+(p.reaction||'no reaction');n.action='like';n.id=p.id;}if(title==='Repost'){n.action='open-post';n.id=p.id;}if(title==='Comment'){n.action='open-post';n.id=p.id;}if(title.startsWith('Open control menu for post by')){n.action='company-post-menu';n.id=p.id;}}});if(companyMenuPost===p.id){const menu=structuredClone(axAt(axTemplates['suite-company-menu'],'0.5.1.0.3.2.0.4'));axWalk(menu,n=>{if(n.title==='Copy link to post'){n.action='copy-company-post';n.id=p.id;}});card.children.splice(card.children.findIndex(n=>n.action==='company-post-menu')+1,0,menu);}decoratePostImages(row,p);inlineDiscussion(card,p);return row;})];}
+ if(tab==='posts'&&(companyMenuPost||companyThreadToolbar===id)){
+  const toolbar=structuredClone(axAt(axTemplates['suite-company-menu'],'0.5.0'));
+  axReplace(toolbar,{'Utana Agentic Technologies LLC':c.name});
+  axAt(scene,'0.5').children.unshift(toolbar);
+ }
  paintNative(scene,(el,n,name)=>{if(['Home','About','Posts','Jobs','People'].includes(name))el.href='/company/'+id+'/'+name.toLowerCase()+'/';if(name.startsWith('Following,')||name==='Follow '+c.name){el.dataset.action='follow';el.dataset.id=id;}});return true;
 }
 
@@ -486,6 +896,7 @@ function companyNative(id,tab='home'){
  const aside=axAt(scene,'0.5.0.1');if(aside)aside.children=[{role:'AXHeading',title:'People also viewed',children:[axText('People also viewed')]},...s.companies.filter(x=>x.id!==id).slice(0,5).map(x=>({role:'AXLink',title:x.name,href:'/company/'+x.id+'/home/',children:[axText(x.name),axText(x.industry)]}))];
  const body=axAt(scene,'0.5.0.0.1');
  if(tab!=='jobs'){body.children=[axGroup([{role:'AXHeading',title:tab==='people'?'People':tab==='posts'?'Posts':'Overview',children:[axText(tab==='people'?'People':tab==='posts'?'Posts':'Overview')]},axGroup([axText(c.about)])])];
+  if(tab==='about'){const address=c.website||'https://'+c.name.toLowerCase().replace(/[^a-z0-9]+/g,'-')+'.example';body.children[0].children.push(axGroup([axText('Website')]),{role:'AXLink',title:address,href:employerSite(c),children:[axText(address)]});}
   if(tab==='people')body.children.push(...s.people.filter(p=>p.company===id).map(p=>({role:'AXLink',title:p.name+' · '+p.role,href:'/in/'+p.id+'/',children:[axText(p.name),axText(p.role)]})));
   else for(const p of s.posts.filter(p=>p.company===id||person(p.author)?.company===id)){body.children.push({role:'AXLink',title:p.text,href:'/feed/update/'+p.id+'/',children:[axText(person(p.author)?.name||c.name),axText(p.text)]});}
  }else {body.children=structuredClone(axAt(axTemplates.company,'0.5.0.0.1').children);axReplace(body,{'Utana Agentic Technologies LLC':c.name});const jobs=s.jobs.filter(j=>j.company===id&&!j.closed);if(jobs.length)body.children=[{role:'AXHeading',title:'Jobs',children:[axText('Jobs')]},...jobs.map(j=>({role:'AXLink',title:j.title,href:'/jobs/view/'+j.id+'/',children:[axText(j.title),axText(j.city)]}))];}
@@ -499,19 +910,30 @@ function ownCardBindings(card,p){
 }
 function ownPostNative(p){
  const scene=structuredClone(axTemplates['suite-own-post']),card=axAt(scene,'0.5.0.1.0.0');card.children[4]=axGroup([axText(p.text)]);axWalk(card,n=>{if(n.role==='AXImage'&&n.title==='View image')n.src=postArtwork(p);});ownCardBindings(card,p);
- paintNative(scene,(el,n,name)=>{const a=name.startsWith('Reaction button state:')?'like':{'Comment':'comment','Repost':'repost'}[name];if(a){el.dataset.action=a;el.dataset.id=p.id;}});return true;
+ detailDiscussion(scene,p);
+ paintNative(scene,(el,n,name)=>{const a=name.startsWith('Reaction button state:')?'like':{'Comment':'comment','Repost':'repost'}[name];if(a&&!n.action){el.dataset.action=a;el.dataset.id=p.id;}});return true;
 }
 
 function postNative(id){
  const p=s.posts.find(p=>p.id===id);if(!p||!p.available)return false;if(p.author==='me')return ownPostNative(p);
  const scene=structuredClone(axTemplates[repostOpen?'repost-menu':'post']),a=person(p.author)||s.profile,c=company(p.company||a.company);
  axReplace(scene,{'Utana Agentic Technologies LLC':p.authorType==='company'?(c?.name||a.name):a.name,'Aleksei Pupyshev':a.name});
+ if(hiddenPostFeedback===id){
+  axAt(scene,'0.5.0.1.0').children=[hiddenPostRow(id)];
+  paintNative(scene);return true;
+ }
  const body=axAt(scene,'0.5.0.1.0.0');body.children[6]=axGroup([axText(p.text)]);decoratePostImages(body,p);
+ if(p.authorType!=='company' && p.layout!=='shared'){
+   const profile='/in/'+p.author+'/';
+   body.children[1].href=profile;
+   body.children[2]=axGroup([axGroup([axText(a.name)]),axGroup([axText(a.role)]),axGroup([axText(p.at.slice(0,10))]),axGroup([]),
+     {role:'AXLink',title:a.name+' '+(a.connection==='connected'?'1st':a.degree||'2nd'),href:profile,children:[axText(a.name)]}]);
+   if(!p.image)body.children.splice(7,1);
+   body.children.splice(4,2);
+ }
  axWalk(body,n=>{if(n.role==='AXButton'&&String(n.title).startsWith('Reaction button state:')){n.title='Reaction button state: '+(p.reaction||'no reaction');n.description=n.title;}});
- const main=axAt(scene,'0.5.0.1.0');main.children=main.children.slice(0,2);
- for(const comment of p.comments)main.children.push(axGroup([{role:'AXLink',title:person(comment.author)?.name||'Member',href:'/in/'+(comment.author==='me'?s.profile.slug:comment.author)+'/',children:[axText(person(comment.author)?.name||'Member')]},axGroup([axText(comment.text)])]));
- if(openComments.has(id))main.children.push(axGroup([{role:'AXTextArea',title:'Text editor for creating comment',field:'comment-'+id},{role:'AXButton',title:'Post comment',action:'comment-send',id}]));
- paintNative(scene,(el,n,name)=>{const actionName=name.startsWith('Reaction button state:')?'like':{'Repost':'native-repost-menu','Repost instantly':'native-repost-instant','Repost with thoughts':'repost','Comment':'comment','Open reactions menu':'reactions'}[name];if(actionName){el.dataset.action=actionName;el.dataset.id=id;}if(name.startsWith('View company:'))el.href='/company/'+c?.id+'/home/';if(p.authorType!=='company'&&name==='View '+a.name+'’s profile')el.href='/in/'+p.author+'/';});return true;
+ detailDiscussion(scene,p);
+ paintNative(scene,(el,n,name)=>{const actionName=name.startsWith('Reaction button state:')?'like':{'Repost':'native-repost-menu','Repost instantly':'native-repost-instant','Repost with thoughts':'repost','Comment':'comment','Open reactions menu':'reactions'}[name];if(actionName&&!n.action){el.dataset.action=actionName;el.dataset.id=id;}if(name.startsWith('View company:'))el.href='/company/'+c?.id+'/home/';if(p.authorType!=='company'&&name==='View '+a.name+'’s profile')el.href='/in/'+p.author+'/';});return true;
 }
 const jobMenus={'Date posted':'date-posted',Company:'company','Workplace type':'workplace-type','Experience level':'experience-level','Employment type':'employment-type','All filters':'all'};
 const jobMenuSlots={'date-posted':3,company:4,'workplace-type':5,'experience-level':6,'employment-type':7};
@@ -586,7 +1008,7 @@ function jobNative(id){
  if(isSearch)axAt(scene,'0.5.1.0').children[0]=axGroup([axText((matches.length>99?'99+':matches.length)+' results')]);
  if(filterMenu){const menu=menuScene(filterMenu);if(filterMenu==='all')axAt(scene,'0.5').children[2]=menu;else axAt(scene,'0.5.0.0.0').children.splice(jobMenuSlots[filterMenu],0,menu);}
  const list=axAt(scene,'0.5.1.1'),sample=list.children[0];list.children=matches.map(x=>{const row=structuredClone(sample);row.title=(x.id===id?'Selected, ':'')+x.title+' '+company(x.company).name+' '+x.city+' ('+x.mode+')';row.description=row.title;row.children=[axGroup([axText(x.title)]),axGroup([axText(company(x.company).name)]),axGroup([axText(x.city)]),{role:'AXButton',title:'Dismiss '+x.title+' job'},axGroup([axText(s.applications.some(a=>a.job===x.id)?'Applied':x.easy?'Easy Apply':'Apply')])];row.action='job';row.id=x.id;return row;});
- if(!applied){const b=detail.children[7];if(draft){b.role='AXLink';b.title='Continue';b.description='Continue';b.children=[axText('Continue')];}if(j.closed){b.title='No longer accepting applications';b.role='AXGroup';b.children=[axText(b.title)];}else if(!j.easy){b.title='Apply on company website';b.description=b.title;}}
+ if(!applied){const b=detail.children[7];if(draft){b.role='AXLink';b.title='Continue';b.description='Continue';b.children=[axText('Continue')];}if(j.closed){b.title='No longer accepting applications';b.role='AXGroup';b.children=[axText(b.title)];}else if(!j.easy){b.role='AXLink';b.title='Apply on company website';b.description=b.title;b.href=employerSite(c,j);b.children=[axText('Apply')];}}
  paintNative(scene,(el,n,name,path)=>{bindJobFilters(el,n,name,path,params,id);if(['Easy Apply to this job','Continue','Apply on company website'].includes(name)){el.dataset.action=j.easy?'apply-start':'external';el.dataset.id=j.id;}if(name==='Save the job'){el.dataset.action='save-job';el.dataset.id=j.id;}if(name==='Follow '+c.name||name.startsWith('Following, click to unfollow '+c.name)){el.setAttribute('aria-label',c.following?'Following, click to unfollow '+c.name:'Follow '+c.name);el.dataset.action='follow';el.dataset.id=c.id;}if(name==='Company, '+c.name+'.'||name===c.name)el.href='/company/'+c.id+'/home/';if(name===j.title)el.href='/jobs/view/'+j.id+'/';});return true;
 }
 function applyNative(){
@@ -606,8 +1028,8 @@ function activityNative(kind='all'){
  list.children=kind==='all'?list.children.slice(0,1):[];
  const activityEntries=kind==='reactions'?s.posts.filter(p=>p.reaction).map(p=>({kind:'reaction',post:p.id,at:p.at})):kind==='comments'?s.activity.filter(a=>a.kind==='comment').sort((a,b)=>b.at.localeCompare(a.at)):entries;
  for(const entry of activityEntries){const p=s.posts.find(p=>p.id===entry.post);if(!p)continue;const own=entry.kind==='post',row=structuredClone(own?ownSample:repostSample),card=row.children[0],a=person(p.author)||s.profile;
- axReplace(row,{'Utana Agentic Technologies LLC':company(p.company||a.company)?.name||a.name,'Aleksei Pupyshev':a.name,'Muhammad Ali':s.profile.firstName+' '+s.profile.lastName});card.children[own?4:6]=axGroup([axText(p.text)]);if(entry.kind==='reaction')Object.assign(axAt(card,'2.2'),{value:String(p.reaction||'Like').toLowerCase()+'s this'});if(entry.kind==='comment'){Object.assign(axAt(card,'2.2'),{value:'commented on this'});card.children[6]=axGroup([axText(entry.text),axText(p.text)]);}if(entry.kind==='repost'&&entry.text)card.children[6]=axGroup([axText(entry.text),axText(p.text)]);if(own){axWalk(card.children[5],n=>{if(n.role==='AXImage')n.src=postArtwork(p);});ownCardBindings(card,p);}
- axWalk(card,n=>{if(n.role==='AXButton'&&String(n.title).startsWith('Reaction button state:')){n.title='Reaction button state: '+(p.reaction||'no reaction');n.description=n.title;n.action='like';n.id=p.id;}if(n.role==='AXButton'&&['Repost','Comment'].includes(n.title)){n.action='open-post';n.id=p.id;}if(n.role==='AXLink'&&!n.title)n.href='/feed/update/'+p.id+'/';});decoratePostImages(row,p);list.children.push(row);}
+ axReplace(row,{'Utana Agentic Technologies LLC':company(p.company||a.company)?.name||a.name,'Aleksei Pupyshev':a.name,'Muhammad Ali':s.profile.firstName+' '+s.profile.lastName});card.children[own?4:6]=axGroup([axText(p.text)]);if(entry.kind==='reaction')Object.assign(axAt(card,'2.2'),{value:String(p.reaction||'Like').toLowerCase()+'s this'});if(entry.kind==='comment'){Object.assign(axAt(card,'2.2'),{value:'commented on this'});card.children[6]=axGroup([axText(entry.text),axText(p.text)]);}if(entry.kind==='repost'&&entry.text)card.children[6]=axGroup([axText(entry.text),axText(p.text)]);if(!own&&p.authorType==='company'&&!company(p.company)?.following)card.children.splice(6,0,axButton('Follow '+company(p.company)?.name,'follow',p.company));if(own){axWalk(card.children[5],n=>{if(n.role==='AXImage')n.src=postArtwork(p);});ownCardBindings(card,p);}
+ axWalk(card,n=>{if(n.role==='AXButton'&&String(n.title).startsWith('Reaction button state:')){n.title='Reaction button state: '+(p.reaction||'no reaction');n.description=n.title;n.action='like';n.id=p.id;}if(n.role==='AXButton'&&['Repost','Comment'].includes(n.title)){n.action='open-post';n.id=p.id;}if(n.role==='AXLink'&&!n.title)n.href='/feed/update/'+p.id+'/';});decoratePostImages(row,p);inlineDiscussion(card,p);list.children.push(row);}
  if(!list.children.length)list.children=[{role:'AXHeading',title:'Nothing to see for now',children:[axText('Nothing to see for now')]}];
  const tabs=axAt(scene,'0.5.0.1.0.1.0');if(s.activity.some(a=>a.kind==='comment')||kind==='comments')tabs.children.push(axGroup([{role:'AXLink',title:'Comments',children:[axText('Comments')]}]));
  paintNative(scene,(el,n,name)=>{if(name==='Posts')el.href='/in/'+s.profile.slug+'/recent-activity/all/';if(name==='Comments')el.href='/in/'+s.profile.slug+'/recent-activity/comments/';if(name==='Reactions')el.href='/in/'+s.profile.slug+'/recent-activity/reactions/';});
@@ -623,6 +1045,8 @@ else if(p[0]==='mynetwork'||p[0]==='search'&&p[2]==='people')content=network(p[0
 else if(p[0]==='company'){const c=company(p[1]);content=c?`<section class="wide"><article class="card"><h1>${esc(c.name)}</h1><p>${esc(c.industry)}</p><p>${esc(c.about)}</p>${btn(c.following?'Following':'Follow','follow',c.id,'','Follow '+c.name)}<h2>People</h2>${s.people.filter(p=>p.company===c.id).map(p=>`<p>${link(p.name,'/in/'+p.id+'/')} · ${esc(p.role)}</p>`).join('')}</article>${s.posts.filter(p=>person(p.author)?.company===c.id).map(postCard).join('')}</section>`:'<section class="card">Company not found</section>';}
 else if(p[0]==='search'&&p[2]==='companies'){const q=(new URLSearchParams(location.search).get('q')||'').toLowerCase();content=`<section class="wide card"><h1>Companies</h1><p>${link('People','/search/results/people/?q='+encodeURIComponent(q))} · ${link('Posts','/search/results/content/?q='+encodeURIComponent(q))} · ${link('Jobs','/jobs/?q='+encodeURIComponent(q))}</p>${s.companies.filter(c=>(c.name+' '+c.industry+' '+c.about).toLowerCase().includes(q)).map(c=>`<article class="card"><h2>${link(c.name,'/company/'+c.id+'/home/')}</h2><p>${esc(c.industry)} · ${esc(c.location)}</p><p>${esc(c.about)}</p>${btn(c.following?'Following':'Follow','follow',c.id)}</article>`).join('')}</section>`;}
 else if(p[0]==='search'&&p[2]==='content'){const q=(new URLSearchParams(location.search).get('q')||'').toLowerCase();content=`<section class="wide"><h1>Posts</h1>${s.posts.filter(p=>p.text.toLowerCase().includes(q)).map(postCard).join('')}</section>`;}
+else if(p[0]==='messaging'){document.title='Messaging | LinkedIn';messagingNative(new URLSearchParams(location.search).get('recipient'));return;}
+else if(p[0]==='sites')content=employerPage(p);
 else if(p[0]==='notifications')content=`<section class="wide card"><h1>Notifications</h1>${s.notifications.map(n=>`<p>${esc(n.text)}</p>`).join('')||'<p>No new notifications</p>'}</section>`;
 else if(p[0]==='feed'&&p[1]==='update'){const post=s.posts.find(x=>x.id===p[2]);content=`<section class="wide">${post?postCard(post):'<article class="card">Post unavailable</article>'}</section>`;}
 else content=`<section><article class="card"><div class="row">${avatar(s.profile)}${btn('Start a post','compose')}</div><div class="actions">${btn('Photo','compose-photo')}</div></article>${s.posts.slice((Math.max(1,Number(new URLSearchParams(location.search).get('page'))||1)-1)*20,Math.max(1,Number(new URLSearchParams(location.search).get('page'))||1)*20).map(postCard).join('')}<p>${link('Next posts','/feed/?page='+(Math.max(1,Number(new URLSearchParams(location.search).get('page'))||1)+1))}</p></section>${right()}`;
@@ -670,6 +1094,21 @@ function chooseProfileImage(kind){
 async function handle(name,id){
  if(name.startsWith('edit-'))return edit(name.slice(5));
  switch(name){
+ case 'member-menu':memberMenuPost=memberMenuPost===id?null:id;render();break;
+ case 'copy-member-post':await navigator.clipboard.writeText(location.origin+'/p/'+encodeURIComponent(id));memberMenuPost=null;render();break;
+ case 'hide-post':await action('hide-post',{post:id});memberMenuPost=null;companyMenuPost=null;hiddenPostFeedback=id;render();break;
+ case 'unhide-post':await action('unhide-post',{post:id});hiddenPostFeedback=null;render();break;
+ case 'share-post':shareRecipient=null;sharePost(id);break;
+ case 'choose-recipient':{const [post,recipient]=id.split('|');shareRecipient=shareRecipient===recipient?null:recipient;sharePost(post);break;}
+ case 'deliver-post':await action('send-message',{recipient:shareRecipient,post:id,text:document.getElementById('share-note')?.value});render();toast('Message sent');break;
+ case 'open-thread':go('/messaging/?recipient='+encodeURIComponent(id));break;
+ case 'open-messaging':go('/messaging/');break;
+ case 'company-message':companyMessage(id);break;
+ case 'send-company-followup':await action('send-message',{recipient:id,text:document.getElementById('company-followup').value});companyMessage(id);break;
+ case 'deliver-company':await action('send-message',{recipient:id,topic:document.getElementById('company-topic').value,text:document.getElementById('company-message').value});render();toast('Message sent');break;
+ case 'view-comment-image':{const image=commentRef(id).record.image;dialog('Comment image','<img alt="'+esc(image.name)+'" src="'+esc(image.data)+'">',btn('Close','close'));break;}
+ case 'comment-photo':attachCommentImage(id);break;
+ case 'remove-comment-photo':commentImages.delete(id);render();break;
  case 'company-post-menu':companyMenuPost=companyMenuPost===id?null:id;render();break;
  case 'copy-company-post':await navigator.clipboard.writeText(location.origin+'/feed/update/'+id+'/');companyMenuPost=null;render();break;
  case 'own-post-menu':ownMenuPost=ownMenuPost===id?null:id;render();break;
@@ -689,7 +1128,10 @@ async function handle(name,id){
  case 'native-apply-save':await action('save-application',jobDraft);render();toast('Your answers were successfully saved.');break;
  case 'native-apply-discard':await action('discard-application',{job:jobDraft.job});render();break;
  case 'native-repost-menu':repostOpen=!repostOpen;postNative(id);break;
- case 'native-repost-instant':await action('repost',{post:id,text:''});repostOpen=false;render();toast('Repost successful.');break;
+ case 'native-repost-instant':{
+  const result=await action('repost',{post:id,text:''});
+  repostOpen=false;render();toast(result.alreadyReposted?'This post has already been reposted.':'Repost successful.');break;
+ }
 
  case 'refresh-state':await load();render();break;
  case 'home':go('/feed/');break;
@@ -725,7 +1167,7 @@ async function handle(name,id){
  case 'job-filter-menu-reset':{if(filterMenu==='all')filterDraft=new URLSearchParams({keywords:filterDraft.get('keywords')||''});else filterDraft.delete(menuKeys[filterMenu]);jobNative(new URLSearchParams(location.search).get('currentJobId')||location.pathname.split('/')[3]);break;}
  case 'job-filter-reset':applyFilterURL(new URLSearchParams({keywords:new URLSearchParams(location.search).get('keywords')||''}));break;
  case 'save-job':await action('save-job',{id});render();break;
- case 'external':dialog('Apply on company website','<p>This employer accepts applications on its external website.</p><p>You can continue reviewing other jobs here.</p>',btn('Close','close'));break;
+ case 'external':{const j=s.jobs.find(j=>j.id===id);location.assign(employerSite(company(j.company),j));break;}
  case 'apply-start':startApply(id);break;
  case 'apply-show':showApply();break;
  case 'apply-back':captureApply();step--;showApply();break;
@@ -736,22 +1178,74 @@ async function handle(name,id){
  case 'add-note':inviteNative(id,true);break;
  case 'send-plain':case 'send-note':await action('invite',{person:id,note:name==='send-note'?document.querySelector('#invitation-note').value:''});close();render();toast('Invitation sent.');break;
  case 'pending':dialog('Invitation pending','<p>Your invitation is awaiting a response.</p>',btn('Close','close'));break;
- case 'message':dialog('Connected',`<p>You are connected to ${esc(person(id).name)}.</p>`,btn('Close','close'));break;
+ case 'message':go('/messaging/?recipient='+encodeURIComponent(id));break;
  case 'person-more':dialog('More',btn('Connect','connect',id));break;
  case 'withdraw':await action('withdraw',{person:id});render();toast('Invitation withdrawn.');break;
  case 'follow':await action('follow',{company:id});render();break;
  case 'like':{const p=s.posts.find(p=>p.id===id);await action('react',{post:id,reaction:p.reaction?null:'Like'});render();break;}
  case 'reactions':dialog('Reactions',`<div class="row">${['Like','Celebrate','Support','Love','Insightful','Funny'].map(r=>btn(r,'reaction',id+'|'+r)).join('')}</div>`);break;
  case 'reaction':{const [post,reaction]=id.split('|');await action('react',{post,reaction});close();render();break;}
- case 'comment':openComments.add(id);render();document.getElementById('comment-'+id)?.focus();break;
- case 'comment-send':await action('comment',{post:id,text:document.getElementById('comment-'+id).value});close();render();break;
+ case 'comment':if(location.pathname.startsWith('/company/'))companyThreadToolbar=location.pathname.split('/')[2];openComments.add(id);render();document.getElementById('comment-'+id)?.focus();break;
+ case 'comment-send':case 'reply-send':{
+  const reply=name==='reply-send',ref=reply?commentRef(id):{post:id};
+  const field=(reply?'reply-':'comment-')+id;
+  await action('comment',{post:ref.post,parent:ref.comment,text:document.getElementById(field).value,mentions:editorMentions(field),image:commentImages.get(field)});
+  commentImages.delete(field);commentMentions.delete(field);
+  commentDrafts.delete(field);replyTarget=null;shownComments.set(ref.post,Infinity);render();break;
+ }
+ case 'expand-replies':expandedReplies.add(id);render();break;
+ case 'reply-open':replyTarget=id;optionsTarget=null;render();document.getElementById('reply-'+id)?.focus();break;
+ case 'comment-reactions':{
+  nativeOverlay='comment-reactions';
+  const dismiss=axButton('Dismiss','native-close');
+  const picker=axGroup([dismiss,{role:'AXList',children:['Like','Celebrate','Support','Love','Insightful','Funny'].map(r=>axButton(r,'comment-react',id+'|'+r))},dismiss]);
+  paintNative(axGroup([axGroup([axGroup([axGroup([axGroup([])])]),axGroup([axGroup([])]),axGroup([picker])])]));
+  document.querySelector('[data-action=comment-react]')?.focus();break;
+ }
+ case 'comment-react':{
+  const [post,comment,reaction]=id.split('|');await action('comment-option',{post,comment,operation:'comment-react',reaction});render();break;
+ }
+ case 'comment-options':optionsTarget=optionsTarget===id?null:id;render();break;
+ case 'more-comments':shownComments.set(id,Infinity);render();break;
+ case 'feed-sort':feedRecent=!feedRecent;render();break;
+ case 'comment-sort':sortingPost=sortingPost===id?null:id;render();break;
+ case 'select-comment-sort':{const [post,mode]=id.split('|');commentSort.set(post,mode);sortingPost=null;render();break;}
+ case 'copy-comment':{const ref=commentRef(id);await navigator.clipboard.writeText(location.origin+'/feed/update/'+ref.post+'/?comment='+encodeURIComponent(ref.comment));optionsTarget=null;render();break;}
+ case 'message-comment-author':{const ref=commentRef(id);optionsTarget=null;go('/messaging/?recipient='+encodeURIComponent(ref.record.author));break;}
+ case 'comment-edit':case 'comment-delete':case 'comment-report':case 'comment-block':{
+  const ref=commentRef(id),title={'comment-edit':'Edit comment','comment-delete':'Delete comment','comment-report':'Report comment','comment-block':'Block member'}[name];
+  optionsTarget=null;render();dialog(title,name==='comment-edit'?area('Comment','edited-comment',ref.record.text):'<p>'+esc(ref.record.text)+'</p>',btn(title,'save-comment-option',name+'|'+id));break;
+ }
+ case 'save-comment-option':{
+  const [operation,...parts]=id.split('|');const ref=commentRef(parts.join('|'));
+  await action('comment-option',{post:ref.post,comment:ref.comment,operation,text:document.getElementById('edited-comment')?.value});close();render();break;
+ }
+ case 'comment-like':case 'comment-hide':case 'comment-unhide':case 'comment-feedback':case 'follow-comment-author':{
+  const ref=commentRef(id);await action('comment-option',{post:ref.post,comment:ref.comment,operation:name});if(name==='comment-hide')hiddenCommentFeedback.add(id);if(name==='comment-unhide')hiddenCommentFeedback.delete(id);optionsTarget=null;render();break;
+ }
  case 'repost':dialog('Repost',area('Share your thoughts','repost-text',''),btn('Repost','repost-send',id,'primary'));break;
  case 'repost-send':await action('repost',{post:id,text:document.querySelector('#repost-text').value});close();toast('Reposted.');break;
  }
 }
-document.addEventListener('click',async e=>{const el=e.target.closest('[data-action],a');if(!el)return;if(el.dataset.action){e.preventDefault();handle(el.dataset.action,el.dataset.id).catch(fail);}else if(el.tagName==='A'&&el.getAttribute('href').startsWith('/')){e.preventDefault();if(modal.open)close();try{await load();go(el.getAttribute('href'));}catch(e){fail(e);}}});
+document.addEventListener('click',async e=>{const el=e.target.closest('[data-action],a');if(!el)return;if(el.dataset.action){e.preventDefault();
+ const submitting=['deliver-company','deliver-post','comment-send','reply-send'].includes(el.dataset.action);
+ if(submitting && el.disabled)return;
+ if(submitting)el.disabled=true;
+ handle(el.dataset.action,el.dataset.id).catch(fail).finally(()=>{if(submitting && el.isConnected)el.disabled=false;});
+}else if(el.tagName==='A'&&el.getAttribute('href').startsWith('/')){e.preventDefault();if(modal.open)close();try{await load();go(el.getAttribute('href'));}catch(e){fail(e);}}});
+document.addEventListener('input',e=>{if(/^(comment-|reply-)/.test(e.target.id)){commentDrafts.set(e.target.id,e.target.value);const composer=e.target.closest('[data-composer-field]');if(composer&&!e.target.id.startsWith('reply-'))composer.setAttribute('role',e.target.value.trim()?'none':'group');const controls=document.querySelector('[data-submit-for="'+CSS.escape(e.target.id)+'"]');if(controls)controls.hidden=!e.target.value.trim()&&!e.target.id.startsWith('reply-')&&!commentImages.has(e.target.id);}});
+document.addEventListener('input',e=>{if(e.target.id==='company-message'){const count=document.querySelector('[data-message-count]');if(count)count.textContent=e.target.value.length+'/750';}if(e.target.id==='post-text'||/^(comment-|reply-)/.test(e.target.id))updateMentionChoices(e.target);});
+document.addEventListener('keydown',e=>{
+ const box=document.getElementById('mention-choices');
+ if(!box)return;
+ if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+  e.preventDefault();
+  const options=Array.from(box.querySelectorAll('button')),i=options.indexOf(document.activeElement);
+  options[(i+(e.key==='ArrowDown'?1:-1)+options.length)%options.length].focus();
+ }
+});
 document.addEventListener('submit',e=>{e.preventDefault();const f=e.target,fd=new FormData(f);if(f.id==='search')go('/search/results/all/?keywords='+encodeURIComponent(fd.get('q')));if(f.id==='job-search')go('/jobs/?'+new URLSearchParams([...fd.entries()]));if(f.id==='people-search')go('/search/results/people/?'+new URLSearchParams({q:fd.get('people-q'),city:fd.get('city')}));});
 document.addEventListener('change',async e=>{if(e.target.dataset.stage){await load();go('/jobs-tracker/?stage='+e.target.dataset.stage);return;}if(!['image-file','resume-file'].includes(e.target.id))return;try{const file=e.target.files[0];if(!file)return;if(file.size>(e.target.id==='resume-file'?2_000_000:5_000_000))throw Error(e.target.id==='resume-file'?'Choose a résumé smaller than 2 MB':'Choose a file smaller than 5 MB');if(e.target.id==='image-file'&&!file.type.startsWith('image/'))throw Error('Choose an image');const data=await readFileData(file);const asset={name:file.name,type:file.type,size:file.size,data};if(e.target.id==='image-file'){postDraft.image=asset;mediaNative(false);}else{jobDraft.resume=asset;showApply();}}catch(e){fail(e);}});
-document.addEventListener('keydown',e=>{if(e.key!=='Escape'||modal.open)return;if(ownMenuPost||companyMenuPost){ownMenuPost=null;companyMenuPost=null;render();}else if(repostOpen){repostOpen=false;render();}else if(nativeOverlay?.startsWith('apply-'))handle('native-apply-dismiss').catch(fail);else if(nativeOverlay){nativeOverlay=null;render();}});
+document.addEventListener('keydown',e=>{if(e.key!=='Escape'||modal.open)return;if(document.getElementById('mention-choices')){document.getElementById('mention-choices').remove();return;}if(memberMenuPost){memberMenuPost=null;render();return;}if(optionsTarget){const key=optionsTarget;optionsTarget=null;render();document.querySelector('[data-action=comment-options][data-id="'+CSS.escape(key)+'"]')?.focus({preventScroll:true});}else if(ownMenuPost||companyMenuPost){ownMenuPost=null;companyMenuPost=null;render();}else if(repostOpen){repostOpen=false;render();}else if(nativeOverlay?.startsWith('apply-'))handle('native-apply-dismiss').catch(fail);else if(nativeOverlay){nativeOverlay=null;render();}});
 modal.addEventListener('cancel',e=>{e.preventDefault();handle('dismiss').catch(fail);});window.addEventListener('popstate',()=>{searchTransition=Boolean(history.state?.searchTransition);if(modal.open)close();render();});
 try{await load();render();}catch(e){app.innerHTML='<main><section class="card full"><h1>Unable to load</h1><p>'+esc(e.message)+'</p></section></main>';}
