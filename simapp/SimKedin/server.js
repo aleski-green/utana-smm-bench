@@ -36,16 +36,25 @@ async function save(state) {
   await rename(temporary, stateFile);
 }
 
+const socialFixturesVersion = 3;
 function ensureSocialFixtures(world) {
   if (!world.searchVerticals) world.searchVerticals = require('./data/g1.json').searchVerticals;
-  if (world.socialFixturesVersion===2) return;
-  const shared=world.posts.find(post=>post.id==='post2');
-  if(shared && !shared.layout)shared.layout='shared';
-  const contact = world.people.find(person => person.id === 'p18');
-  if (contact?.connection === 'none' && !world.invitations.some(invite => invite.person === contact.id)) contact.connection = 'connected';
-  const post = world.posts.find(post => post.id === 'post19');
-  if (post && !post.authorType && post.author !== 'me') post.authorType = 'company';
-  world.socialFixturesVersion = 2;
+  if ((world.socialFixturesVersion || 0) < 2) {
+    const shared=world.posts.find(post=>post.id==='post2');
+    if(shared && !shared.layout)shared.layout='shared';
+    const contact = world.people.find(person => person.id === 'p18');
+    if (contact?.connection === 'none' && !world.invitations.some(invite => invite.person === contact.id)) contact.connection = 'connected';
+    const post = world.posts.find(post => post.id === 'post19');
+    if (post && !post.authorType && post.author !== 'me') post.authorType = 'company';
+  }
+  if ((world.socialFixturesVersion || 0) < 3) {
+    const existing = new Set(world.posts.map(post => post.id));
+    const additions = require('./data/member-posts.json').filter(post => !existing.has(post.id));
+    // Keep the leading feed fixtures in place and surface a few new threads on the first page.
+    world.posts.splice(8, 0, ...additions.slice(0, 4));
+    world.posts.push(...additions.slice(4));
+    world.socialFixturesVersion = socialFixturesVersion;
+  }
 }
 
 async function loadOrCreateState() {
@@ -53,7 +62,7 @@ async function loadOrCreateState() {
   const saved = await readState(stateFile);
   if (saved) {
     delete saved.clock;
-    if (saved.socialFixturesVersion!==2 || !saved.searchVerticals) { ensureSocialFixtures(saved); await save(saved); }
+    if ((saved.socialFixturesVersion || 0) < socialFixturesVersion || !saved.searchVerticals) { ensureSocialFixtures(saved); await save(saved); }
     return saved;
   }
 

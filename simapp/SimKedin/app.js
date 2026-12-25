@@ -173,10 +173,6 @@ html+=`<article class="card"><div class="between"><h2>Skills</h2>${own?'<a href=
 if(!own)html+=s.posts.filter(post=>post.author===p.id).map(postCard).join('');return html+'</section>';}
 function jobsPage(selected){const q=new URLSearchParams(location.search).get('q')?.toLowerCase()||'';const city=new URLSearchParams(location.search).get('city')||'';const easy=new URLSearchParams(location.search).get('easy');const jobs=filterJobs(s,new URLSearchParams(location.search));const j=jobs.find(j=>j.id===selected)||jobs[0];return `<section class="wide"><div class="card"><h1>Jobs that match your profile</h1><form id="job-search" class="row"><input name="q" aria-label="Search by title, skill, or company" placeholder="Title, skill, or company" value="${esc(q)}"><select name="city" aria-label="City"><option value="">All locations</option>${['Ras al-Khaimah','Dubai'].map(c=>`<option ${city===c?'selected':''}>${c}</option>`).join('')}</select><label><input class="inline" type="checkbox" name="easy" ${easy?'checked':''}>Easy Apply</label><button>Search jobs</button></form><p>${link('Preferences','/jobs/preferences/')} · ${link('Job tracker','/jobs-tracker/')}</p></div><div class="job-grid"><div class="job-list">${jobs.map(x=>`<button data-action="job" data-id="${x.id}" class="${x.id===j?.id?'selected':''}"><strong>${esc(x.title)}</strong><br>${esc(company(x.company).name)}<br><span class="muted">${esc(x.city)} (${esc(x.mode)})<br>${x.closed?'No longer accepting applications':x.easy?'Easy Apply':'Apply on company website'}${s.applications.some(a=>a.job===x.id)?' · Applied':''}</span></button>`).join('')||'<p>No matching jobs found.</p>'}</div><div class="job-detail">${j?`<p>${link(company(j.company).name,'/company/'+j.company+'/')}</p><h2>${esc(j.title)}</h2><p>${esc(j.city)} (${esc(j.mode)})</p><p>${esc(j.seniority)} · AED ${j.salary}/month</p><p class="muted">Requisition ${esc(j.requisition)}</p><div class="row">${j.closed?'<p>This job is no longer accepting applications.</p>':s.applications.some(a=>a.job===j.id&&a.status==='submitted')?'<p>Applied</p>':btn(j.easy?'Easy Apply':'Apply',j.easy?'apply-start':'external',j.id,'primary',j.easy?'Easy Apply to this job':'Apply on company website')}${btn(s.savedJobs.includes(j.id)?'Saved':'Save','save-job',j.id,'','Save the job')}</div><div class="divider"></div><h2>About the job</h2><p>${esc(j.description)}</p><p>Skills: ${esc(j.skills.join(', '))}</p><h2>About the company</h2><p>${esc(company(j.company).about)}</p>${btn(company(j.company).following?'Following':'Follow','follow',j.company,'','Follow '+company(j.company).name)}`:'<p>Select a job to view details.</p>'}</div></div></section>`;}
 function network(search=false){const q=new URLSearchParams(location.search).get('q')?.toLowerCase()||'', city=new URLSearchParams(location.search).get('city')||'';const list=s.people.filter(p=>(p.name+' '+p.role+' '+p.about+' '+p.city).toLowerCase().includes(q)&&(!city||p.city===city));return `<section class="wide"><section class="card"><h1>${search?'People':'My Network'}</h1><p>${s.people.filter(p=>p.connection==='connected').length} Connections · ${s.invitations.filter(i=>i.status==='pending').length} Invites sent</p>${link('Manage all invitations','/mynetwork/invitation-manager/')} · ${link('Search for people you know','/search/results/people/')} · ${link('Companies','/search/results/companies/?q='+encodeURIComponent(q))} · ${link('Posts','/search/results/content/?q='+encodeURIComponent(q))}<form id="people-search" class="row">${field('Search people','people-q',q)}<select name="city" aria-label="Location"><option value="">All locations</option>${['Ras al-Khaimah','Dubai','Abu Dhabi','London'].map(c=>`<option ${city===c?'selected':''}>${c}</option>`).join('')}</select><button>Search people</button></form></section><section class="card"><h2>People you may know based on your recent activity</h2><div class="people">${list.map(p=>`<article class="person art-person" data-cover-key="${esc(userVisualKey(p))}">${avatar(p)}<h3>${link(p.name,'/in/'+p.id+'/')}</h3><p>${esc(p.role)}</p><p class="muted">${esc(p.city)}</p>${btn(p.connection==='none'?'Connect':p.connection==='pending'?'Pending':'Message',p.connection==='none'?'connect':p.connection==='pending'?'pending':'message',p.id,'',p.connection==='none'?'Invite '+p.name+' to connect':p.connection==='pending'?'Pending':'Message')}</article>`).join('')||'<p>No people found.</p>'}</div></section></section>`;}
-function activityPage(kind){
- const reacted=kind==='reactions';const own=s.posts.filter(p=>p.author==='me');const reposts=s.activity.filter(a=>a.kind==='repost');
- return `<section class="wide"><article class="card"><h1>All activity</h1><div class="row"><a href="/in/${esc(s.profile.slug)}/recent-activity/all/" ${!reacted?'aria-current="page"':''}>Posts</a><a href="/in/${esc(s.profile.slug)}/recent-activity/reactions/" ${reacted?'aria-current="page"':''}>Reactions</a></div></article>${reacted?(s.posts.filter(p=>p.reaction).map(postCard).join('')||'<article class="card"><p>No reactions yet.</p></article>'):(own.map(postCard).join('')+reposts.map(a=>`<article class="card"><p>${esc(s.profile.name)} reposted</p><p>${esc(a.text)}</p></article>${s.posts.find(p=>p.id===a.post)?postCard(s.posts.find(p=>p.id===a.post)):''}`).join('')||'<article class="card"><p>You haven’t posted yet</p><p>Posts you share will be displayed here.</p></article>')}</section>`;
-}
 function trackerPage(){
  const stage=new URLSearchParams(location.search).get('stage')||'saved';const applied=s.applications.filter(a=>a.status==='submitted');
  const stages=[['saved','Saved',s.savedJobs.length],['in-progress','In Progress',0],['applied','Applied',applied.length],['archived','Archived',0]];
@@ -312,6 +308,40 @@ function wrapSearchLayout(){
  if(header&&main&&!header.closest('.search-navigation-layout')){const layout=document.createElement('div');layout.setAttribute('role','group');layout.className='search-navigation-layout';header.before(layout);layout.append(header,main);}
 }
 function nativeForm(kind,bind){nativeOverlay=kind;const scene=structuredClone(axTemplates[kind]);paintNative(scene,bind);window.scrollTo(0,0);}
+const activityTabs = {Posts:'all', Images:'images', Reactions:'reactions', Comments:'comments'};
+const activityURL = (slug,tab) => '/in/'+encodeURIComponent(slug)+'/recent-activity/'+tab+'/';
+const activityLink = (title,href) => ({role:'AXLink',title,href,children:[axText(title)]});
+
+function memberActivity(member,tab){
+ const entries=[];
+ for(const post of s.posts){
+  if(!post.available || s.hiddenPosts?.includes(post.id))continue;
+  if(tab==='comments'){
+   for(const comment of post.comments){
+    if(comment.author===member.id && comment.authorType!=='company' && visibleComment(comment))
+     entries.push({post,comment,at:comment.at});
+   }
+  }else if(tab==='reactions'){
+   const reaction=post.memberReactions?.find(entry=>entry.author===member.id);
+   if(reaction)entries.push({post,reaction,at:reaction.at});
+  }else if((tab==='all' || (tab==='images' && post.image)) && post.author===member.id && post.authorType!=='company'){
+   entries.push({post,at:post.at});
+  }
+ }
+ return entries.sort((a,b)=>Date.parse(b.at)-Date.parse(a.at));
+}
+
+function memberActivityRow({post,comment,reaction}){
+ const label=post.text || 'View post';
+ const content=[];
+ if(comment)content.push(axText(comment.text || 'Image comment'));
+ if(comment?.image)content.push({role:'AXImage',title:comment.image.name,src:comment.image.data});
+ if(reaction)content.push(axText(reaction.kind));
+ if(post.image && !comment)content.push({role:'AXImage',title:post.image.name || 'Post image',src:postArtwork(post)});
+ content.push(activityLink(label,'/feed/update/'+post.id+'/'));
+ return axGroup(content);
+}
+
 function personNative(id){
  const p=person(id);if(!p)return false;
  const scene=structuredClone(axTemplates[p.connection==='connected'?'suite-connected-profile':p.connection==='pending'?'person-pending':p.layout==='colleague'?'person-colleague':'person']);
@@ -320,6 +350,15 @@ function personNative(id){
  axSet(scene,'0.5.0.0.0.0.0.'+(relationVisible?6:5),(p.city||'Dubai')+', '+(p.country||'United Arab Emirates'));
  const related=axAt(scene,'0.5.0.1');if(related)related.children=[{role:'AXHeading',title:'People you may know',children:[axText('People you may know')]},...s.people.filter(x=>x.id!==p.id).slice(0,5).map(x=>({role:'AXLink',title:x.name,href:'/in/'+x.id+'/',children:[axText(x.name),axText(x.role)]}))];
  const sections=axAt(scene,'0.5.0.0.0');if(sections?.children?.[1])sections.children[1]=axGroup([{role:'AXHeading',title:'About',children:[axText('About')]},axGroup([axText(p.about)]),{role:'AXHeading',title:'Experience',children:[axText('Experience')]},...(p.experience||[{title:p.role,company:company(p.company)?.name,description:p.about}]).map(e=>axGroup([axText(e.title),axText(e.company),axText(e.description)])),{role:'AXHeading',title:'Skills',children:[axText('Skills')]},...p.skills.map(axText)]);
+ const activityIndex=p.connection==='connected'?3:2;
+ const section=structuredClone(axAt(axTemplates['suite-connected-profile'],'0.5.0.0.0.3'));
+ const panel=axAt(section,'0.0');
+ const recent=memberActivity(p,'all').slice(0,3);
+ panel.children[1]=axGroup([]);
+ panel.children[2]=axGroup([activityLink('Posts',activityURL(id,'all'))]);
+ panel.children[3]=axGroup([activityLink('Comments',activityURL(id,'comments'))]);
+ panel.children[4]=axGroup([axGroup(recent.length?recent.map(memberActivityRow):[axText('No posts yet')]),activityLink('Show all posts',activityURL(id,'all'))]);
+ sections.children[activityIndex]=section;
  paintNative(scene,(el,n,name)=>{if(name.startsWith('Invite '+p.name)){el.dataset.action='connect';el.dataset.id=p.id;}if(name.startsWith('Pending,')||name==='Message'){el.dataset.action=p.connection==='pending'?'pending':'message';el.dataset.id=p.id;}if(name==='More'){el.dataset.action='person-more';el.dataset.id=p.id;}if(name===company(p.company)?.name){el.dataset.action='company-view';el.dataset.id=p.company;}});return true;
 }
 function inviteNative(id,note=false){
@@ -443,6 +482,13 @@ function updateMentionChoices(input) {
 }
 
 function bindSocialCard(card,post) {
+  if(post.memberReactions?.length){
+    const reactions=post.memberReactions.map(entry=>{
+      const member=person(entry.author);
+      return activityLink(member.name+' · '+entry.kind,'/in/'+member.id+'/');
+    });
+    card.children.push(axGroup([axText(reactions.length+' member reactions'),...reactions]));
+  }
   // Preserve the original control positions until the menu is opened.
   const trigger=card.children.find(n=>n.title?.startsWith('Open control menu for post by'));
   if(trigger && !trigger.action){
@@ -1022,20 +1068,41 @@ function applyNative(){
  paintNative(scene,(el,n,name)=>{if(n.role==='AXCheckBox'&&name.startsWith('Follow ')){el.id='apply-follow';el.checked=jobDraft.followCompany!==false;}const a={'Dismiss':'native-apply-dismiss','Next':'apply-next','Review':'apply-next','Back':'apply-back','Submit application':'apply-submit','Upload resume':'native-upload'}[name];if(a)el.dataset.action=a;const edits={'Edit Contact info':0,'Edit Resume':1,'Edit Cover letter':1,'Edit Work Experience':2,'Edit Education':3};if(name in edits){el.dataset.action='apply-edit';el.dataset.id=edits[name];}});
  if(step===1){const input=document.createElement('input');input.type='file';input.id='resume-file';input.accept='.pdf,.doc,.docx';input.hidden=true;app.append(input);}
 }
+function memberActivityNative(member,slug,kind){
+ const scene=structuredClone(axTemplates['suite-own-activity']);
+ const sidebar=axAt(scene,'0.5.0.0.0.0');
+ sidebar.children=sidebar.children.slice(0,2);
+ axReplace(sidebar,{'Muhammad Ali':member.name,'Professional Freelancer':member.role});
+ axWalk(sidebar,n=>{if(n.role==='AXLink')n.href='/in/'+slug+'/';});
+ const tabs=axAt(scene,'0.5.0.1.0.1.0');
+ tabs.children=Object.entries(activityTabs).map(([label,tab])=>axGroup([activityLink(label,activityURL(slug,tab))]));
+ const rows=memberActivity(member,kind).map(memberActivityRow);
+ const empty={all:'No posts yet',images:'No images yet',reactions:'No reactions yet',comments:'No comments yet'};
+ axAt(scene,'0.5.0.1.0.2').children=rows.length?rows:[axGroup([axText(empty[kind])])];
+ paintNative(scene,(el,n)=>{if(n.href===activityURL(slug,kind))el.setAttribute('aria-current','page');});
+}
 function activityNative(kind='all'){
  const scene=structuredClone(axTemplates['suite-own-activity']),list=axAt(scene,'0.5.0.1.0.2'),repostSample=list.children[2],ownSample=list.children[1];
  const entries=[...s.activity.filter(a=>a.kind==='repost'),...s.posts.filter(p=>p.author==='me').map(p=>({id:p.id,kind:'post',post:p.id,at:p.at}))].sort((a,b)=>b.at.localeCompare(a.at)||((Number(String(b.id).match(/(\d+)$/)?.[1])||0)-(Number(String(a.id).match(/(\d+)$/)?.[1])||0)));
  list.children=kind==='all'?list.children.slice(0,1):[];
- const activityEntries=kind==='reactions'?s.posts.filter(p=>p.reaction).map(p=>({kind:'reaction',post:p.id,at:p.at})):kind==='comments'?s.activity.filter(a=>a.kind==='comment').sort((a,b)=>b.at.localeCompare(a.at)):entries;
+ const activityEntries=kind==='images'?entries.filter(entry=>entry.kind==='post' && s.posts.find(post=>post.id===entry.post)?.image):kind==='reactions'?s.posts.filter(p=>p.reaction).map(p=>({kind:'reaction',post:p.id,at:p.at})):kind==='comments'?s.activity.filter(a=>a.kind==='comment').sort((a,b)=>b.at.localeCompare(a.at)):entries;
  for(const entry of activityEntries){const p=s.posts.find(p=>p.id===entry.post);if(!p)continue;const own=entry.kind==='post',row=structuredClone(own?ownSample:repostSample),card=row.children[0],a=person(p.author)||s.profile;
  axReplace(row,{'Utana Agentic Technologies LLC':company(p.company||a.company)?.name||a.name,'Aleksei Pupyshev':a.name,'Muhammad Ali':s.profile.firstName+' '+s.profile.lastName});card.children[own?4:6]=axGroup([axText(p.text)]);if(entry.kind==='reaction')Object.assign(axAt(card,'2.2'),{value:String(p.reaction||'Like').toLowerCase()+'s this'});if(entry.kind==='comment'){Object.assign(axAt(card,'2.2'),{value:'commented on this'});card.children[6]=axGroup([axText(entry.text),axText(p.text)]);}if(entry.kind==='repost'&&entry.text)card.children[6]=axGroup([axText(entry.text),axText(p.text)]);if(!own&&p.authorType==='company'&&!company(p.company)?.following)card.children.splice(6,0,axButton('Follow '+company(p.company)?.name,'follow',p.company));if(own){axWalk(card.children[5],n=>{if(n.role==='AXImage')n.src=postArtwork(p);});ownCardBindings(card,p);}
  axWalk(card,n=>{if(n.role==='AXButton'&&String(n.title).startsWith('Reaction button state:')){n.title='Reaction button state: '+(p.reaction||'no reaction');n.description=n.title;n.action='like';n.id=p.id;}if(n.role==='AXButton'&&['Repost','Comment'].includes(n.title)){n.action='open-post';n.id=p.id;}if(n.role==='AXLink'&&!n.title)n.href='/feed/update/'+p.id+'/';});decoratePostImages(row,p);inlineDiscussion(card,p);list.children.push(row);}
  if(!list.children.length)list.children=[{role:'AXHeading',title:'Nothing to see for now',children:[axText('Nothing to see for now')]}];
  const tabs=axAt(scene,'0.5.0.1.0.1.0');if(s.activity.some(a=>a.kind==='comment')||kind==='comments')tabs.children.push(axGroup([{role:'AXLink',title:'Comments',children:[axText('Comments')]}]));
- paintNative(scene,(el,n,name)=>{if(name==='Posts')el.href='/in/'+s.profile.slug+'/recent-activity/all/';if(name==='Comments')el.href='/in/'+s.profile.slug+'/recent-activity/comments/';if(name==='Reactions')el.href='/in/'+s.profile.slug+'/recent-activity/reactions/';});
+ paintNative(scene,(el,n,name)=>{if(n.role==='AXLink' && Object.hasOwn(activityTabs,name))el.href=activityURL(s.profile.slug,activityTabs[name]);});
 }
 function render(){nativeOverlay=null;const p=location.pathname.split('/').filter(Boolean);document.title=(p[0]==='in'?(p[2]==='recent-activity'?'Activity | ':'')+(person(p[1])?.name||s.profile.firstName+' '+s.profile.lastName):p[0]==='company'?(company(p[1])?.name||'Company')+': '+(p[2]||'Home'):p[0]==='jobs'&&p[1]==='view'?(s.jobs.find(j=>j.id===p[2])?.title||'Jobs'):p[0]==='jobs'?'Jobs':['jobs-tracker','my-items'].includes(p[0])?'Job tracker':p[0]==='mynetwork'&&p[1]==='invitation-manager'?'Invitation Manager':p[0]==='mynetwork'?'My Network':p[1]==='update'?'Post':'Feed')+' | LinkedIn';let content='';
-if(p[0]==='in'&&p[2]==='recent-activity')content=activityPage(p[3]);
+if(p[0]==='in'&&p[2]==='recent-activity'){
+ const member=person(p[1]),own=p[1]===s.profile.slug||p[1]==='me',tab=p[3]||'all';
+ if((own||member) && Object.values(activityTabs).includes(tab)){
+  if(own)activityNative(tab);else memberActivityNative(member,p[1],tab);
+  decorateIdentityElements();
+  return;
+ }
+ content='<section class="card"><h1>Activity not found</h1></section>';
+}
 else if(p[0]==='in')content=profilePage(p[1]);
 else if(p[0]==='jobs')content=jobsPage(p[1]==='view'?p[2]:null);
 else if(p[0]==='jobs-tracker'||p[0]==='my-items')content=trackerPage();
@@ -1050,7 +1117,7 @@ else if(p[0]==='sites')content=employerPage(p);
 else if(p[0]==='notifications')content=`<section class="wide card"><h1>Notifications</h1>${s.notifications.map(n=>`<p>${esc(n.text)}</p>`).join('')||'<p>No new notifications</p>'}</section>`;
 else if(p[0]==='feed'&&p[1]==='update'){const post=s.posts.find(x=>x.id===p[2]);content=`<section class="wide">${post?postCard(post):'<article class="card">Post unavailable</article>'}</section>`;}
 else content=`<section><article class="card"><div class="row">${avatar(s.profile)}${btn('Start a post','compose')}</div><div class="actions">${btn('Photo','compose-photo')}</div></article>${s.posts.slice((Math.max(1,Number(new URLSearchParams(location.search).get('page'))||1)-1)*20,Math.max(1,Number(new URLSearchParams(location.search).get('page'))||1)*20).map(postCard).join('')}<p>${link('Next posts','/feed/?page='+(Math.max(1,Number(new URLSearchParams(location.search).get('page'))||1)+1))}</p></section>${right()}`;
-document.body.classList.remove('ax-profile','ax-tracker');if(p[0]==='search'&&p[2]==='all')searchAllNative();else if(p[0]==='in'&&p[1]===s.profile.slug&&!p[2])profileAX();else if(p[0]==='in'&&p[2]==='recent-activity'&&['all','comments','reactions'].includes(p[3]))activityNative(p[3]);else if(p[0]==='in'&&!p[2]&&personNative(p[1])){}else if(p[0]==='company'&&companyNative(p[1],p[2]||'home')){}else if(p[0]==='feed'&&p[1]==='update'&&postNative(p[2])){}else if(p[0]==='jobs'&&p[1]==='view'&&jobNative(p[2])){}else if(p[0]==='jobs-tracker'||p[0]==='my-items')normalAX((new URLSearchParams(location.search).get('stage')||'saved')==='saved'?'tracker':'applied');else if(p[0]==='mynetwork'&&p[1]==='invitation-manager')(p[2]==='sent'?sentNative():normalAX('received'));else if(p[0]==='feed'&&!p[1])feedNative();else if(p[0]==='search'&&['people','companies'].includes(p[2]))searchNative(p[2]);else if(location.pathname==='/mynetwork/invite-connect/connections/')connectionsNative();else if(p[0]==='search'&&p[2]==='content')contentSearchNative();else if(p[0]==='jobs'&&p[1]==='search-results')jobNative(new URLSearchParams(location.search).get('currentJobId')||s.jobs[0].id);else app.innerHTML=nav()+`<main id="main">${side()}${content}</main>`;decorateIdentityElements();if(location.pathname==='/jobs/preferences/')preferences();}
+document.body.classList.remove('ax-profile','ax-tracker');if(p[0]==='search'&&p[2]==='all')searchAllNative();else if(p[0]==='in'&&p[1]===s.profile.slug&&!p[2])profileAX();else if(p[0]==='in'&&!p[2]&&personNative(p[1])){}else if(p[0]==='company'&&companyNative(p[1],p[2]||'home')){}else if(p[0]==='feed'&&p[1]==='update'&&postNative(p[2])){}else if(p[0]==='jobs'&&p[1]==='view'&&jobNative(p[2])){}else if(p[0]==='jobs-tracker'||p[0]==='my-items')normalAX((new URLSearchParams(location.search).get('stage')||'saved')==='saved'?'tracker':'applied');else if(p[0]==='mynetwork'&&p[1]==='invitation-manager')(p[2]==='sent'?sentNative():normalAX('received'));else if(p[0]==='feed'&&!p[1])feedNative();else if(p[0]==='search'&&['people','companies'].includes(p[2]))searchNative(p[2]);else if(location.pathname==='/mynetwork/invite-connect/connections/')connectionsNative();else if(p[0]==='search'&&p[2]==='content')contentSearchNative();else if(p[0]==='jobs'&&p[1]==='search-results')jobNative(new URLSearchParams(location.search).get('currentJobId')||s.jobs[0].id);else app.innerHTML=nav()+`<main id="main">${side()}${content}</main>`;decorateIdentityElements();if(location.pathname==='/jobs/preferences/')preferences();}
 function edit(kind){const p=s.profile;let body='',title='',foot=btn('Save','save-profile',kind,'primary');if(kind==='intro'){title='Edit intro';body=field('First name','firstName',p.firstName)+field('Last name','lastName',p.lastName)+field('Additional name','additionalName',p.additionalName)+area('Headline','headline',p.headline,220)+field('Country/Region','country',p.country)+field('City','city',p.city)+field('Industry','industry',p.industry);}if(kind==='about'){title='Edit about';body=area('About','about',p.about);}if(kind==='skills'){title='Edit skills';body=area('Skills (one per line)','skills',p.skills.join('\n'));}if(kind==='experience'){title='Edit experience';body=field('Title','exp-title',p.experience[0]?.title)+field('Company name','exp-company',p.experience[0]?.company)+area('Description','exp-description',p.experience[0]?.description);}dialog(title,body,foot);if(kind==='intro')introAX();}
 function preferences(){dialog('Job preferences',field('Job titles (comma separated)','roles',s.profile.preferences.roles.join(', '))+field('Locations (comma separated)','cities',s.profile.preferences.cities.join(', '))+field('Minimum salary (AED/month)','salary',s.profile.preferences.minimumSalary,'number'),btn('Save','save-preferences','','primary'));}
 function showComposer(){composerNative();}

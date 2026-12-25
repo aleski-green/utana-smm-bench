@@ -211,6 +211,39 @@ def revisitSource (tab : ActivityTab) : Journey Unit := do
   reload
   see (if id == "post2" then sourceText else "Reliable logistics starts with better route planning. Our UAE team reduced empty truck journeys through coordination.")
 
+def memberActivityTabs : Journey Unit := do
+  let base := "/in/p1/recent-activity/"
+  let post := "Reliable logistics starts with better route planning. Our UAE team reduced empty truck journeys through coordination."
+  visit "/in/p1/"
+  see "Activity"
+  press "Show all posts"
+  assertRoute (base ++ "all/")
+  see "Sara Malik"
+  see post
+  absent "Practical route planning is an area I follow."
+  press "Comments"
+  assertRoute (base ++ "comments/")
+  reload
+  see "A small trial is a useful starting point. What would make you stop or change direction?"
+  absent "Warehouse coordination is central to reliable logistics."
+  press "Reactions"
+  assertRoute (base ++ "reactions/")
+  see "Support"
+  see (← fixtureText "field-note-84")
+  press "Images"
+  assertRoute (base ++ "images/")
+  see "Gate queues: 17 versus 12 minutes at the gate"
+  press (← fixtureText "field-note-1")
+  assertRoute "/feed/update/field-note-1/"
+  see "4 member reactions"
+  see "Did you count the trucks waiting outside the gate?"
+  see "Yes. The clock starts at the queue, before the driver scans in."
+  visit (base ++ "images/")
+  press "Posts"
+  assertRoute (base ++ "all/")
+  press post
+  assertRoute "/feed/update/post1/"
+
 inductive Vertical | jobs | companies | people | posts
 inductive Attachment | text | imageOnly | captioned
 inductive MentionTarget | member | company
@@ -385,7 +418,7 @@ def main : IO Unit := runSuite [
   ("6/profile/avatar", uploadPhoto .avatar), ("6/profile/cover", uploadPhoto .cover),
   ("6/profile/export-pdf", exportPDF),
   ("7/activity/posts", revisitSource .posts), ("7/activity/comments", revisitSource .comments),
-  ("7/activity/reactions", revisitSource .reactions),
+  ("7/activity/reactions", revisitSource .reactions), ("7/activity/member-tabs", memberActivityTabs),
   ("24/01/search-jobs", searchBy .jobs), ("24/03/search-companies",searchBy .companies),
   ("24/05/search-people", searchBy .people), ("24/07/search-posts",searchBy .posts),
   ("24/10/react-comment", commentReaction), ("24/11/reply-member",replyTo originalComment "A receiving scan would help."),
