@@ -1,0 +1,6 @@
+/simkedin/data/
+simulated-data-*.json
+state.json
+run.json
+simulations.json
+simulations/

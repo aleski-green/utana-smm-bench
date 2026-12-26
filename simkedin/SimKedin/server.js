@@ -1,7 +1,7 @@
 const http = require('node:http');
 const {randomUUID, randomBytes, timingSafeEqual, createHash} = require('node:crypto');
 const {isDeepStrictEqual:equal} = require('node:util');
-const {mkdir, readFile, rename, writeFile} = require('node:fs/promises');
+const {mkdir, readFile, rename, writeFile, stat} = require('node:fs/promises');
 const {homedir} = require('node:os');
 const path = require('node:path');
 
@@ -10,7 +10,31 @@ const defaultStateDir = process.platform === 'darwin'
   ? path.join(homedir(), 'Library', 'Application Support', 'SimKedin')
   : path.join(process.env.XDG_STATE_HOME || path.join(homedir(), '.local', 'state'), 'simkedin');
 const dataDir = process.env.SIMKEDIN_DATA_DIR || process.env.RAILWAY_VOLUME_MOUNT_PATH || defaultStateDir;
-const stateFile = path.join(dataDir, 'state.json');
+const starterName = 'simulated-data-s1.json';
+const worldDirectory = path.join(dataDir, 'simulations');
+const stateFile = path.join(worldDirectory, starterName);
+let starter;
+
+async function loadStarter() {
+  const stored = path.join(dataDir, starterName);
+  const current = await readState(stored);
+  if (current) return current;
+  const bundled = await readState(path.join(root, '..', 'data', starterName));
+  if (!bundled) throw Error('Provide the S1 starter at ' + stored + ' or in simkedin/data/.');
+  await save(bundled, stored);
+  return bundled;
+}
+
+// A successful rename is atomic. A restarted migration can reuse its destination.
+async function moveLegacyWorld(oldPath, newPath) {
+  const exists = async file => {
+    try { await stat(file); return true; }
+    catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+  };
+  if (!await exists(oldPath)) return;
+  if (await exists(newPath)) throw Error('Conflicting world files: ' + oldPath + ' and ' + newPath);
+  await rename(oldPath, newPath);
+}
 
 const clockFile = process.env.SIMKEDIN_CLOCK_FILE || path.join(root, 'timeMachine.toml');
 
@@ -41,7 +65,7 @@ async function save(state, file = stateFile) {
 
 const socialFixturesVersion = 3;
 function ensureSocialFixtures(world) {
-  if (!world.searchVerticals) world.searchVerticals = require('../data/g1.json').searchVerticals;
+  if (!world.searchVerticals) world.searchVerticals = structuredClone(starter.searchVerticals);
   if ((world.socialFixturesVersion || 0) < 2) {
     const shared=world.posts.find(post=>post.id==='post2');
     if(shared && !shared.layout)shared.layout='shared';
@@ -52,7 +76,7 @@ function ensureSocialFixtures(world) {
   }
   if ((world.socialFixturesVersion || 0) < 3) {
     const existing = new Set(world.posts.map(post => post.id));
-    const additions = require('../data/member-posts.json').filter(post => !existing.has(post.id));
+    const additions = starter.posts.filter(post => post.id.startsWith('field-note-') && !existing.has(post.id)).map(post => structuredClone(post));
     // Keep the leading feed fixtures in place and surface a few new threads on the first page.
     world.posts.splice(8, 0, ...additions.slice(0, 4));
     world.posts.push(...additions.slice(4));
@@ -63,18 +87,20 @@ function ensureSocialFixtures(world) {
 function initializeInbox(world, clock) {
   if (world.inboxInitialized) return false;
   const messages = world.messages ??= [];
+  const welcome = starter.messages.find(message => message.id === 'welcome-ali');
+  const existing = messages.find(message => message.id === welcome.id);
+  if (existing && !existing.at) existing.at = clock.toISOString();
   if (!messages.some(message => message.recipient === 'me' && Date.parse(message.at) <= clock.getTime())) {
-    messages.push({
-      id: 'welcome-ali', sender: 'p18', recipient: 'me', at: clock.toISOString(),
-      text: 'Hi Ali, congratulations on finishing your master’s! What did you learn from rerouting shipments through Fujairah?'
-    });
+    messages.push({...welcome, at: clock.toISOString()});
   }
   world.inboxInitialized = true;
   return true;
 }
 
 async function loadOrCreateState() {
-  await mkdir(dataDir, {recursive: true});
+  await mkdir(worldDirectory, {recursive: true});
+  starter = await loadStarter();
+  await moveLegacyWorld(path.join(dataDir, 'state.json'), stateFile);
   const saved = await readState(stateFile);
   if (saved) {
     delete saved.clock;
@@ -83,9 +109,7 @@ async function loadOrCreateState() {
   }
 
   const legacy = await readState(path.join(dataDir, 'run.json'));
-  const seed = legacy?.world?.genesis || process.env.SIMKEDIN_SEED || 'g1';
-  if (!['g1', 'g2', 'g3', 'g4'].includes(seed)) throw Error('Unknown mock dataset: ' + seed);
-  const defaults = await readState(path.join(root, '..', 'data', seed + '.json'));
+  const defaults = structuredClone(starter);
   const world = legacy?.world || defaults;
   if (legacy?.world) {
     world.applicationDrafts ??= [];
@@ -137,10 +161,10 @@ const types = {
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json'
 };
-const assets = require('../data/assets.json');
+const assets = require('../ui/assets.json');
 
 function publicFile(pathname) {
-  if (pathname === '/data/views.json') return '../data/views.json';
+  if (pathname === '/data/views.json') return '../ui/views.json';
   if (pathname === '/app.js' || pathname === '/style.css') return pathname.slice(1);
   if (pathname === '/' || pathname === '/index.html'
     || /^\/(?:feed|in|company|search|jobs|jobs-tracker|my-items|mynetwork|notifications|messaging|sites)(?:\/|$)/.test(pathname)) return 'index.html';
@@ -252,9 +276,8 @@ const server = http.createServer(async (request, response) => {
   }
 });
 
-async function seedWorld(key, clock) {
-  const world = await readState(path.join(root, '..', 'data', key + '.json'));
-  ensureSocialFixtures(world);
+function seedWorld(clock) {
+  const world = structuredClone(starter);
   initializeInbox(world, clock);
   return world;
 }
@@ -625,7 +648,6 @@ function counts(world){
 
 // Login, roles, and simulation management.
 const roles = ['admin', 'user', 'simulant'];
-const datasets = ['g1', 'g2', 'g3', 'g4'];
 const ttl = 12 * 60 * 60 * 1000;
 const escape = value => String(value??'').replace(/[&<>"']/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c]));
 const digest = value => createHash('sha256').update(value).digest();
@@ -676,15 +698,26 @@ async function createPortal() {
     passwords.set(role,digest(password));
   }
   const indexFile=path.join(dataDir,'simulations.json');
-  const storage=path.join(dataDir,'simulations');
-  await mkdir(storage,{recursive:true});
-  const worldFile=id => id==='default' ? path.join(dataDir,'state.json') : path.join(storage,id+'.json');
   let index=await readState(indexFile);
   if (!index) {
-    index={active:'default',versions:[{id:'default',name:'First simulation',seed:state.genesis||'g1',created:new Date().toISOString()}]};
+    index={active:'default',versions:[{id:'default',name:'First simulation',number:1,created:new Date().toISOString()}]};
     await save(index,indexFile);
   }
+  const numberedFile = number => path.join(worldDirectory,'simulated-data-s'+number+'.json');
+  let lastNumber = Math.max(1,...index.versions.map(v=>v.number||0));
+  let numbered = false;
+  for (const version of index.versions) {
+    if (version.number) continue;
+    version.number = version.id==='default' ? 1 : ++lastNumber;
+    if (version.id!=='default') {
+      await moveLegacyWorld(path.join(worldDirectory,version.id+'.json'),numberedFile(version.number));
+    }
+    delete version.seed;
+    numbered = true;
+  }
+  if (numbered) await save(index,indexFile);
   const lookup=id=>index.versions.find(v=>v.id===id);
+  const worldFile=id=>numberedFile(lookup(id).number);
   if (index.active) {
     const migrationTime=(await readClock()).getTime();
     for (const v of index.versions) {
@@ -740,14 +773,13 @@ async function createPortal() {
     page(res,'Active simulations','<section>'+(cards||'<p>No simulations are active.</p>')+'</section><a href="/login?admin=1">Administrator sign-in</a>');
   }
   function adminPage(res,session) {
-    const options=datasets.map(v=>'<option>'+v+'</option>').join('');
     const rows=index.versions.map(v=>{
       const id=hidden('id',v.id);
       const live=v.open;
       const edit='<details><summary>Edit version</summary>'+form('/admin/rename',id+'<label>Name<input required maxlength="80" name="name" value="'+escape(v.name)+'"></label>'+button('Rename'))+form('/admin/clone',id+'<label>Copy name<input required maxlength="80" name="name" placeholder="New version name"></label>'+button('Clone current data'))+'</details>';
-      return '<article><div class="version-info"><div class="version-title"><h3>'+escape(v.name)+'</h3><span class="status '+(live?'active':'paused')+'">'+(live?'Active':'Paused')+'</span></div><small>'+escape(v.seed)+' · '+escape(v.created.slice(0,10))+'</small></div><div class="tools"><a href="/admin/time?id='+encodeURIComponent(v.id)+'">Time machine</a>'+form('/admin/open',id+button('Open feed'))+form(live?'/admin/pause':'/admin/activate',id+button(live?'Pause':'Activate'))+'</div>'+edit+'</article>';
+      return '<article><div class="version-info"><div class="version-title"><h3>'+escape(v.name)+'</h3><span class="status '+(live?'active':'paused')+'">'+(live?'Active':'Paused')+'</span></div><small>S'+v.number+' · '+escape(v.created.slice(0,10))+'</small></div><div class="tools"><a href="/admin/time?id='+encodeURIComponent(v.id)+'">Time machine</a>'+form('/admin/open',id+button('Open feed'))+form(live?'/admin/pause':'/admin/activate',id+button(live?'Pause':'Activate'))+'</div>'+edit+'</article>';
     }).join('');
-    page(res,'Simulations','<section class="card"><h2>Create a simulation</h2>'+form('/admin/create','<label>Name<input required maxlength="80" name="name" placeholder="December hiring run"></label><label>Starting dataset<select name="seed">'+options+'</select></label>'+button('Create simulation'))+'</section><section><h2>Versions</h2>'+rows+'</section>',session);
+    page(res,'Simulations','<section class="card"><h2>Create a simulation</h2>'+form('/admin/create','<label>Name<input required maxlength="80" name="name" placeholder="December hiring run"></label>'+button('Create simulation'))+'</section><section><h2>Versions</h2>'+rows+'</section>',session);
   }
   async function manage(operation, data, clock) {
     const next=structuredClone(index);
@@ -756,12 +788,11 @@ async function createPortal() {
       const name=nameFrom(data.name);
       const source=lookup(data.id);
       if (operation==='clone' && !source) reject(404,'Simulation unavailable.');
-      const key=operation==='clone'?source.seed:data.seed;
-      if (!datasets.includes(key)) reject(400,'Unknown dataset.');
-      const world=operation==='create'?await seedWorld(key,clock):await worldFor(source.id);
+      const world=operation==='create'?seedWorld(clock):await worldFor(source.id);
       const id=randomUUID();
-      await save(world,worldFile(id));
-      next.versions.push({id,name,seed:key,open:false,pausedAt:now,pausedMs:source && operation==='clone'?now-simulationTime(source.id,clock).getTime():0,created:new Date().toISOString()});
+      const number=Math.max(...next.versions.map(v=>v.number))+1;
+      await save(world,numberedFile(number));
+      next.versions.push({id,name,number,open:false,pausedAt:now,pausedMs:source && operation==='clone'?now-simulationTime(source.id,clock).getTime():0,created:new Date().toISOString()});
     } else {
       const row=next.versions.find(v=>v.id===data.id);
       if (!row) reject(404,'Simulation unavailable.');

@@ -8,7 +8,7 @@ open Lean System
 
    Optional overrides: BLINDLY4_BIN, SIMKEDIN_DIR, CHROME_BIN and CASE
    (comma-separated case-name substrings). Each run uses a temporary Chrome
-   profile and a fresh g1 server. -/
+   profile and a fresh S1 server. -/
 namespace Sim
 
 structure Session where
@@ -201,7 +201,7 @@ def checkedProfilePDF : Journey Unit := do
     reloaded profile control with an independent persisted-file content check. -/
 def imageStored (kind : String) : Journey Unit := do
   let s ← read
-  let state ← IO.ofExcept <| Json.parse (← IO.FS.readFile (s.dir / "state.json"))
+  let state ← IO.ofExcept <| Json.parse (← IO.FS.readFile (s.dir / "simulations" / "simulated-data-s1.json"))
   let img := (((state.getObjValD "profile").getObjValD "images").getObjValD kind)
   let expected ← shell "base64" #["-i",(s.dir / imageName).toString]
   require (field img "name" == imageName && field img "data" == "data:image/svg+xml;base64," ++ expected.trimAscii.toString) s!"Wrong {kind} file"
@@ -246,7 +246,7 @@ def markedProfile (about : String) : Journey Bool := do
 
 def assertAttached (text : String) : Journey Unit := do
   let s ← read
-  let state ← IO.ofExcept <| Json.parse (← IO.FS.readFile (s.dir / "state.json"))
+  let state ← IO.ofExcept <| Json.parse (← IO.FS.readFile (s.dir / "simulations" / "simulated-data-s1.json"))
   let rows := ["posts","scheduled"].flatMap fun k => ((state.getObjValAs? (Array Json) k).toOption.getD #[]).toList
   let some p := rows.find? (fun p => field p "text" == text) | throw <| IO.userError "Missing publication"
   let expected ← shell "base64" #["-i",(s.dir / imageName).toString]
@@ -310,7 +310,7 @@ def clipboardPost (route : String) : Journey Unit := do
 
 def fixtureText (postId : String) : Journey String := do
   let s ← read
-  let state ← IO.ofExcept <| Json.parse (← IO.FS.readFile (s.dir / "state.json"))
+  let state ← IO.ofExcept <| Json.parse (← IO.FS.readFile (s.dir / "simulations" / "simulated-data-s1.json"))
   let posts := (state.getObjValAs? (Array Json) "posts").toOption.getD #[]
   let some post := posts.find? (fun p => field p "id" == postId) | throw <| IO.userError "Missing fixture"
   return field post "text"
@@ -342,7 +342,7 @@ def pressEditorControl (label : String) : Journey Unit := do
 
 def storedComments : Journey (Array Json) := do
   let s ← read
-  let state ← IO.ofExcept <| Json.parse (← IO.FS.readFile (s.dir / "state.json"))
+  let state ← IO.ofExcept <| Json.parse (← IO.FS.readFile (s.dir / "simulations" / "simulated-data-s1.json"))
   let posts := (state.getObjValAs? (Array Json) "posts").toOption.getD #[]
   let some post := posts.find? (fun p => field p "id" == "post4") | throw <| IO.userError "Missing discussion"
   return (post.getObjValAs? (Array Json) "comments").toOption.getD #[]
@@ -384,7 +384,7 @@ def runSelected (selected : List Test) (portal : Bool) : IO Unit := IO.FS.withTe
   let portalEnv := #[("SIMKEDIN_PORTAL",some (if portal then "1" else "0")),
     ("SIMKEDIN_ADMIN_PASSWORD",some testPassword),("SIMKEDIN_USER_PASSWORD",some testPassword),
     ("SIMKEDIN_SIMULANT_PASSWORD",some testPassword)]
-  let server ← IO.Process.spawn {cmd := "node", args := #["server.js"], cwd := some root, stdout := .piped, env := portalEnv ++ #[("PORT",some "0"),("SIMKEDIN_DATA_DIR",some dir.toString),("SIMKEDIN_CLOCK_FILE",some (dir / "timeMachine.toml").toString),("SIMKEDIN_SEED",some "g1")]}
+  let server ← IO.Process.spawn {cmd := "node", args := #["server.js"], cwd := some root, stdout := .piped, env := portalEnv ++ #[("PORT",some "0"),("SIMKEDIN_DATA_DIR",some dir.toString),("SIMKEDIN_CLOCK_FILE",some (dir / "timeMachine.toml").toString)]}
   try
     let banner ← server.stdout.getLine
     let addr := ((banner.splitOn "http://localhost:").getLast!).splitOn "/" |>.head!
