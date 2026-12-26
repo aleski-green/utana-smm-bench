@@ -1433,3 +1433,84 @@ button[aria-label^="Open control menu for post by"] > span[aria-hidden]::after {
   box-shadow: 0 .25rem .75rem #0002;
 }
 #mention-choices button { width: 100%; border: 0; border-radius: .25rem; text-align: left; }
+
+#portal-account{position:fixed;bottom:14px;left:14px;z-index:5;padding:7px 13px;border-radius:20px;background:#fff;color:#234736;border:1px solid #bccac1;font:600 13px system-ui}
+
+.npc-feed main {grid-template-columns: minmax(180px,240px) minmax(0,680px); justify-content:center}
+.npc-feed nav {max-width:960px}
+.npc-feed nav > a:first-child {font-size:22px;font-weight:700}
+.npc-feed #portal-account {position:static;margin-left:auto;color:var(--sl-blue);border-color:var(--sl-line)}
+.npc-feed main h1 {font-size:24px;margin:0}
+.npc-feed .card.row {justify-content:space-between}
+.npc-feed .npc-comment {border-left:2px solid var(--sl-line);padding-left:14px;margin-top:16px}
+.npc-feed .npc-comment .actions button {font-size:13px;min-height:30px;padding:3px 7px}
+.npc-feed .npc-cover {width:100%;max-height:160px;object-fit:cover}
+.npc-feed .npc-avatar {width:72px;height:72px;object-fit:cover;border-radius:50%}
+.npc-feed .npc-post .between a {overflow-wrap:anywhere}
+.npc-feed .npc-post .between > a {font-size:13px}
+.npc-feed #modal .primary,.npc-feed .actions .primary {background:var(--sl-blue);color:#fff}
+@media(max-width:620px){.npc-feed main{display:block}.npc-feed nav{gap:8px}.npc-feed #portal-account{white-space:normal}}
+
+/* Inbox surfaces keep the existing benchmark nodes and use their own layout. */
+.message-nav {
+  display:flex; align-items:center; gap:24px; background:white; border-bottom:1px solid var(--sl-line);
+  min-height:60px; padding:8px max(16px,calc((100% - 1056px)/2));
+}
+.message-brand {order:-1;font-size:23px;letter-spacing:-.04em;color:var(--sl-blue)}
+.message-nav #portal-account {position:static;margin-left:auto;color:var(--sl-blue);border-color:var(--sl-line)}
+.message-inbox {
+  display:grid; grid-template-columns:minmax(230px,32%) minmax(0,1fr); align-items:stretch;
+  width:min(1056px,calc(100% - 32px)); margin:24px auto;
+  background:#fff;border:1px solid var(--sl-line);border-radius:12px;overflow:hidden;
+}
+.message-inbox > :empty {display:none}
+.message-inbox > h2 {grid-column:1/-1;padding:18px 22px;margin:0;border-bottom:1px solid var(--sl-line);font-size:22px}
+.message-conversations {grid-column:1;padding:14px;border-right:1px solid var(--sl-line)}
+.message-conversations [role=list] {max-height:48vh;overflow-y:auto}
+.message-conversations label,.message-compose label {font-size:14px;font-weight:600}
+.message-contact-row {
+  position:relative;padding:10px 10px 10px 54px;border-radius:8px;cursor:pointer;
+}
+.message-contact-row::before {
+  content:attr(data-initials);position:absolute;left:10px;top:12px;display:grid;place-items:center;
+  width:34px;height:34px;border-radius:50%;background:#e3eaf0;color:#375369;font-size:13px;font-weight:650;
+}
+.message-contact-row:hover {background:#f5f7f9}
+.message-contact-row.current {background:#eaf3fb;box-shadow:inset 3px 0 var(--sl-blue)}
+.message-contact-row h2 {font-size:15px;margin:0 0 2px}
+.message-contact-row .ax-text {font-size:13px;color:#526474}
+.message-contact-row h2 .ax-text {font-size:15px;color:var(--sl-ink)}
+.message-contact-row div > div:last-child > .ax-text:only-child {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.message-thread {grid-column:2;min-width:0;padding:0 22px 16px}
+.message-thread h2 {font-size:18px;margin:0;padding:16px 0;border-bottom:1px solid var(--sl-line)}
+.message-thread h2 .ax-text {color:var(--sl-ink)}
+.message-history {height:clamp(220px,42vh,490px);overflow:auto;padding:16px 4px;overscroll-behavior:contain}
+.message-entry {width:fit-content;max-width:85%;margin-bottom:12px;padding:9px 13px;border-radius:12px;background:#f0f3f5}
+.message-entry.outgoing {margin-left:auto;background:#e9f3fc}
+.message-entry time {display:block;margin-top:4px;font-size:12px;color:#526474}
+.message-entry > div:nth-child(3) > a:first-child {font-weight:600;font-size:13px}
+.message-entry > div:nth-child(3) > div:nth-child(3) {margin-top:2px}
+.message-entry > .ax-text,.message-entry > div:nth-child(3) > div:nth-child(2) {
+  position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;
+}
+.message-compose {padding-top:12px;border-top:1px solid var(--sl-line)}
+.message-compose label {margin:0}
+.message-compose textarea {margin:6px 0 8px;min-height:68px}
+.message-compose button {margin:0}
+body:has(#company-followup) #app {padding-bottom:80px}
+body:has(#company-followup) #portal-account {bottom:auto;top:8px;left:auto;right:12px}
+#toast {pointer-events:none}
+@media(max-width:650px){
+  .message-nav {display:grid;grid-template-columns:auto auto minmax(0,1fr);gap:10px}
+  .message-brand,.message-nav > a:first-child {white-space:nowrap}
+  .message-nav #portal-account {max-width:100%;text-align:right;border:0;padding:3px 0}
+  .message-nav #portal-account span {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .message-inbox {display:block;width:calc(100% - 16px);margin:10px auto}
+  .message-inbox > h2 {padding:14px 16px}
+  .message-conversations {border:0;border-bottom:1px solid var(--sl-line);padding:10px 14px}
+  .message-conversations [role=list] {max-height:124px}
+  .message-conversations .message-contact-row {padding-top:5px;padding-bottom:5px}
+  .message-thread {padding:0 14px 14px}
+  .message-history {height:clamp(175px,32vh,300px)}
+  .message-entry {max-width:92%}
+}

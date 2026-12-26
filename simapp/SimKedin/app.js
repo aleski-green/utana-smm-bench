@@ -52,11 +52,11 @@ async function loadAXTemplates(){
  if(!response.ok) throw Error('Unable to load app views');
  return response.json();
 }
-function renderAX(scene,{profile,bind,fieldValues={}}){
+function renderAX(scene,{profile,bind,fieldValues={},literalText=false}){
  function make(n,path=""){
   let name=n.title||n.description||'';
   let value=n.value||'';
-  const replacements={'Professional Freelancer':profile.headline,'Muhammad (Abd al-Rahman) Ali':profile.name,'Ras al-Khaimah, United Arab Emirates':profile.city+', '+profile.country};
+  const replacements=literalText?{}:{'Professional Freelancer':profile.headline,'Muhammad (Abd al-Rahman) Ali':profile.name,'Ras al-Khaimah, United Arab Emirates':profile.city+', '+profile.country};
   if(n.role==='AXStaticText'){const text=document.createElement('span');text.className='ax-text';text.textContent=replacements[value]??replacements[name]??value??name;return text;}
   const tags={AXGroup:'div',AXList:'div',AXHeading:'h2',AXButton:'button',AXLink:'a',AXTextField:'input',AXTextArea:'textarea',AXCheckBox:'input',AXImage:'img',AXPopUpButton:'select',AXRadioButton:'input',AXScrollArea:'div',AXWebArea:'div',AXToolbar:'div',AXMenu:'div',AXMenuItem:'button'};
   const popupAction=n.role==='AXPopUpButton'&&['Media','Show Emoji Picker','Proofread','Expand content types'].includes(name);
@@ -117,7 +117,7 @@ function matchingPeople(world, filters) {
   });
 }
 
-const axTemplates=await loadAXTemplates();
+let axTemplates;
 const app=document.querySelector('#app'), modal=document.querySelector('#modal');
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const hiddenCommentFeedback=new Set();let hiddenPostFeedback=null;
@@ -137,7 +137,10 @@ function identityForLabel(label){
  const p=s.people.find(p=>p.name===name);return {key:p?userVisualKey(p):'member:'+name,kind:'avatar'};
 }
 function identityImage(key,kind='avatar'){
- if(key==='user:me'&&s.profile.images?.[kind]) return s.profile.images[kind].data;
+ const [type,id]=key.split(':');
+ const owner=id==='me'?s.profile:type==='company'?company(id):type==='user'?person(id):null;
+ const image=owner?.images?.[kind==='logo'?'avatar':kind];
+ if(image?.data)return image.data;
  return visualImage(key,kind);
 }
 function addDecoration(element, source, width) {
@@ -156,14 +159,39 @@ function decorateIdentityElements(root=document){
 }
 
 function toast(t){document.querySelector('#toast').textContent=t;clearTimeout(toastTimer);toastTimer=setTimeout(()=>document.querySelector('#toast').textContent='',4500);}
-async function load(){const r=await fetch('/api/state');const x=await r.json();if(!r.ok)throw Error(x.error);s=x;}
-async function action(name,payload){const r=await fetch('/api/action',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:name,payload})});const x=await r.json();if(!r.ok)throw Error(x.error);s=x.state;return x.result;}
-function go(url){hiddenPostFeedback=null;hiddenCommentFeedback.clear();companyThreadToolbar=null;filterMenu=null;peopleFilter=null;searchTransition=url.startsWith('/search/');history.pushState({searchTransition},'',url);render();window.scrollTo(0,0);}
+async function load(){
+ const r=await fetch('/api/state'), x=await r.json();
+ if(!r.ok)throw Error(x.error);
+ if(s?.actor && (x.actor?.id!==s.actor.id || x.simulationId!==s.simulationId)){location.reload();throw Error('Refreshing identity');}
+ s=x;
+ if(s.simulationId && !document.getElementById('portal-account')){
+  const link=document.createElement('a');
+  link.id='portal-account';
+  link.href=location.origin+(s.actor?'/simulant/npcs':'/account');
+  link.textContent=s.actor?'Switch NPC':'Account';
+  if(s.actor){
+   const identity=document.createElement('span');
+   identity.textContent=s.actor.name+' · ';
+   link.prepend(identity);
+   link.setAttribute('aria-label','Switch NPC');
+  }
+  document.body.append(link);
+ }
+}
+async function action(name,payload){const r=await fetch('/api/action',{method:'POST',headers:{'content-type':'application/json',...(s.simulationId?{'x-simulation':s.simulationId,'x-timeline':String(s.timelineEpoch||0)}:{}),...(s.actor?{'x-actor':s.actor.id}:{})},body:JSON.stringify({action:name,payload})});const x=await r.json();if(!r.ok)throw Error(x.error);s=x.state;return x.result;}
+function viewPath(){
+ return s.feedPath===location.pathname?'/feed/':location.pathname;
+}
+function go(url){if(s.feedPath)url=url.replace(/^\/feed\/?(?=[?#]|$)/,s.feedPath);hiddenPostFeedback=null;hiddenCommentFeedback.clear();companyThreadToolbar=null;filterMenu=null;peopleFilter=null;searchTransition=url.startsWith('/search/');history.pushState({searchTransition},'',url);render();window.scrollTo(0,0);}
 function close(){modal.close();modal.innerHTML='';returnFocus?.focus();}
 function dialog(title,body,foot=''){modal.removeAttribute('aria-label');modal.classList.remove('ax-editor');returnFocus=document.activeElement;modal.innerHTML=`<div class="modal-head"><h2>${esc(title)}</h2>${btn('×','dismiss','','quiet','Dismiss')}</div><div class="modal-body"><div id="form-error" role="alert"></div>${body}</div><div class="modal-foot">${foot}</div>`;decorateIdentityElements(modal);if(!modal.open)modal.showModal();}
 function fail(e){const target=modal.open?document.querySelector('#form-error'):null;if(target){target.className='error';target.textContent=e.message;}else toast(e.message);}
 function nav(){return `<header><a class="skip" href="#main">Skip to main content</a><nav aria-label="Global Navigation">${btn('SL','home','','logo','SL — Simulated LinkedIn')}<form class="search" id="search"><input name="q" aria-label="Search" role="combobox" aria-expanded="false" placeholder="Search" value="${esc(new URLSearchParams(location.search).get('q')||'')}"><button aria-label="Search">⌕</button></form>${btn('Home','home','','quiet','Home, 1 new notification')}${link('Network','/mynetwork/','Network, 0 new notifications')}${link('Jobs','/jobs/','Jobs, 0 new notifications')}${link('Notifications','/notifications/','Notifications, 2 new notifications')}${btn('Me','me','','quiet')}</nav></header>`;}
-function side(){return `<aside class="left"><section class="card"><div class="banner art-cover" data-cover-key="user:me" aria-hidden="true"></div><span class="avatar large" data-avatar-key="user:me" aria-hidden="true"></span><h3>${link('Muhammad Ali','/in/'+s.profile.slug+'/','View Muhammad Ali’s profile')}</h3><p>${esc(s.profile.headline)}</p><p class="muted">${esc(s.profile.city)}</p><small>Freelance</small></section><section class="card stack">${link('Job tracker','/jobs-tracker/')}${link('Manage all invitations','/mynetwork/invitation-manager/')}${link('Following','/mynetwork/following/')}${link('Companies','/search/results/companies/')}${link('My activity','/in/'+s.profile.slug+'/recent-activity/all/')}</section></aside>`;}
+function myPage(activity=false){
+ if(s.actor?.kind==='company')return '/company/'+encodeURIComponent(s.actor.id)+(activity?'/posts/':'/home/');
+ return '/in/'+encodeURIComponent(s.actor?.id||s.profile.slug)+(activity?'/recent-activity/all/':'/');
+}
+function side(){return `<aside class="left"><section class="card"><div class="banner art-cover" data-cover-key="user:me" aria-hidden="true"></div><span class="avatar large" data-avatar-key="user:me" aria-hidden="true"></span><h3>${link(s.actor?.name||'Muhammad Ali',myPage(),'View '+(s.actor?.name||'Muhammad Ali')+'’s profile')}</h3><p>${esc(s.profile.headline)}</p><p class="muted">${esc(s.profile.city)}</p><small>Freelance</small></section><section class="card stack">${link('Job tracker','/jobs-tracker/')}${link('Manage all invitations','/mynetwork/invitation-manager/')}${link('Following','/mynetwork/following/')}${link('Companies','/search/results/companies/')}${link(s.actor?.kind==='company'?'Company posts':'My activity',myPage(true))}</section></aside>`;}
 function right(){return `<aside class="right"><section class="card"><h3>People you may know</h3>${s.people.slice(0,3).map(p=>`<p>${link(p.name,'/in/'+p.id+'/')}<br><span class="muted">${esc(p.role)}</span></p>`).join('')}</section><section class="card"><h3>Industry conversations</h3><p>Logistics and sustainable transportation</p>${link('Explore posts','/search/results/content/')}</section></aside>`;}
 function postCard(p){const a=person(p.author)||{name:'Member',role:''};if(!p.available)return `<article class="card"><h2>Post unavailable</h2><p>This post is no longer available.</p></article>`;return `<article class="card" aria-label="Post by ${esc(a.name)}"><h2>Feed post</h2><div class="row">${avatar(a)}<div><strong>${link(a.name,p.author==='me'?'/in/'+s.profile.slug+'/':'/in/'+p.author+'/')}</strong><div class="muted">${esc(a.role)}${a.company?' at '+esc(company(a.company)?.name):''}</div><div class="muted">${esc(p.at.slice(0,10))} · Anyone</div></div></div><p class="post-text">${esc(p.text)}</p>${p.image?`<img class="post-image" alt="${esc(p.image.name)}" src="${esc(postArtwork(p))}">`:''}<p class="muted">${p.reaction?'You reacted · ':''}${p.comments.length} comments</p><div class="actions">${btn(p.reaction||'Like','like',p.id,p.reaction?'selected':'','Reaction button state: '+(p.reaction||'no reaction'))}${btn('Reactions','reactions',p.id,'','Open reactions menu')}${btn('Comment','comment',p.id)}${btn('Repost','repost',p.id)}${link('View post','/feed/update/'+p.id+'/')}</div>${openComments.has(p.id)?`<label for="comment-${p.id}">Add a comment</label><textarea id="comment-${p.id}" aria-label="Text editor for creating comment"></textarea>${btn('Post comment','comment-send',p.id)}`:''}${(openComments.has(p.id)?p.comments:[]).map(c=>`<p class="notice"><strong>${link(person(c.author)?.name||'Member','/in/'+(c.author==='me'?s.profile.slug:c.author)+'/')}</strong><br>${esc(c.text)}</p>`).join('')}</article>`;}
 function profilePage(id){const own=id===s.profile.slug||id==='me';const p=own?s.profile:s.people.find(p=>p.id===id||p.slug===id);if(!p)return `<section class="card wide"><h1>Profile not found</h1></section>`;let html=`<section class="wide"><article class="card"><div class="banner">TRANSPORTATION & LOGISTICS</div><span class="avatar large" aria-hidden="true">${esc(p.name[0])}</span><div class="between"><h1>${esc(p.name)}</h1>${own?`<a href="#edit-intro" data-action="edit-intro" aria-label="Edit intro">Edit</a>`:''}</div><p>${esc(p.headline||p.role)}</p><p class="muted">${esc(p.city)}, ${esc(p.country||'United Arab Emirates')}</p>${p.company?link(company(p.company)?.name,'/company/'+p.company+'/'):''}<div class="row">${own?`<a href="#add-section" data-action="add-section">Add section</a>${btn('Open to','preferences')}`:p.connection==='none'?btn('Connect','connect',p.id,'primary','Invite '+p.name+' to connect'):btn(p.connection==='pending'?'Pending':'Message',p.connection==='pending'?'pending':'message',p.id)}${own?'':btn('More','person-more',p.id)}</div></article>`;
@@ -183,14 +211,14 @@ function invitationsPage(sent){return `<section class="wide card"><h1>Manage inv
 function bindProfileAX(el,n,name,path){
  const actions={'Edit intro':'edit-intro','Add section':'add-section','Open to':'preferences','Create a post':'compose','Home, 1 new notification':'home','Me':'me','Save':'save-profile','Dismiss':'dismiss','Resources':'profile-resources'};
  if(actions[name]){el.dataset.action=actions[name];if(name==='Save')el.dataset.id='intro';}
- const routes={'Show all posts':'/in/'+s.profile.slug+'/recent-activity/all/','Network, 0 new notifications':'/mynetwork/','Jobs, 0 new notifications':'/jobs/','Notifications, 0 new notifications':'/notifications/'};
+ const routes={'Show all posts':myPage(true),'Network, 0 new notifications':'/mynetwork/','Jobs, 0 new notifications':'/jobs/','Notifications, 0 new notifications':'/notifications/'};
  if(name.startsWith('Messaging') && n.role==='AXButton')el.dataset.action='open-messaging';
  if(name.startsWith('Messaging') && n.role==='AXLink')el.href='/messaging/';
  if(name==='Message'&&location.pathname.startsWith('/company/')){el.dataset.action='company-message';el.dataset.id=company(location.pathname.split('/')[2])?.id;}
- if(routes[name])el.href=routes[name];if(name.startsWith('View Muhammad Ali')||name==='Muhammad Ali')el.href='/in/'+s.profile.slug+'/';
+ if(routes[name])el.href=routes[name];if(n.role==='AXLink' && (name.startsWith('View Muhammad Ali')||name==='Muhammad Ali'||(s.actor && [s.actor.name,'View '+s.actor.name+'’s profile'].includes(name))))el.href=myPage();
  if(name.startsWith('Skip to ')){el.addEventListener('click',()=>name==='Skip to search'?document.querySelector('[data-axpath="0.4.1.1.0.1"]')?.focus():document.querySelector('[data-ax-main]')?.scrollIntoView());}
  if(path==='0.1')el.classList.add('ax-skip');
- const viewedSlug=location.pathname.split('/')[1]==='in'?location.pathname.split('/')[2]:null;
+ const viewedSlug=viewPath().split('/')[1]==='in'?location.pathname.split('/')[2]:null;
  const ownProfile=viewedSlug===s.profile.slug;
  const viewedPerson=ownProfile?s.profile:person(viewedSlug);
  const personKey=viewedPerson?userVisualKey(viewedPerson):'user:me';
@@ -202,10 +230,10 @@ function bindProfileAX(el,n,name,path){
  if(path==='0.5.0.0.0.0.0'&&viewedPerson) addDecoration(el,identityImage(personKey,'cover'),320);
  if(n.role==='AXImage'&&!n.src){
   const currentCompany=company(location.pathname.split('/')[2]);
-  if(name==='Cover photo'&&currentCompany)el.src=visualImage('company:'+currentCompany.id,'cover');
+  if(name==='Cover photo'&&currentCompany)el.src=identityImage('company:'+currentCompany.id,'cover');
   else if(!/View image|No alternative|Image Preview/i.test(name)){const identity=identityForLabel(name);el.src=identityImage(identity.key,identity.kind);}
  }
- if(name==='Page photo'&&company(location.pathname.split('/')[2])) addDecoration(el,visualImage('company:'+company(location.pathname.split('/')[2]).id,'logo'),64);
+ if(name==='Page photo'&&company(location.pathname.split('/')[2])) addDecoration(el,identityImage('company:'+company(location.pathname.split('/')[2]).id,'logo'),64);
 
  if(n.role==='AXTextField'&&path==='0.4.1.1.0.1'){
   const showSearch=()=>{searchTransition=true;wrapSearchLayout();if(document.activeElement!==el)el.focus({preventScroll:true});};el.addEventListener('focus',showSearch);el.addEventListener('input',showSearch);
@@ -298,9 +326,10 @@ function axWalk(n,fn,path=''){fn(n,path);for(const [i,c] of (n.children||[]).ent
 function axReplace(scene,map){axWalk(scene,n=>{for(const k of ['title','description','value'])if(typeof n[k]==='string')for(const [a,b]of Object.entries(map))n[k]=n[k].split(a).join(b??'');});}
 function axSet(scene,path,text){const n=axAt(scene,path);if(!n)return;n.children=[axText(text)];if(['AXHeading','AXLink'].includes(n.role))n.title=text;}
 function paintNative(scene,bind){
- document.body.dataset.nativeView=location.pathname.split('/')[1]||'feed';
- document.body.classList.remove('ax-tracker');document.body.classList.add('ax-profile');
- app.replaceChildren(...renderAX(scene,{profile:s.profile,bind:(el,n,name,path)=>{bindProfileAX(el,n,name,path);if(n.href)el.href=n.href;if(n.action){el.dataset.action=n.action;el.dataset.id=n.id||'';}if(n.composerField){el.dataset.composerField=n.composerField;if(!n.composerField.startsWith('reply-')&&(commentDrafts.get(n.composerField)?.trim()||commentImages.has(n.composerField)))el.setAttribute('role','none');}if(n.field)el.id=n.field;if(n.anchor)el.id='anchor-'+n.anchor;if(n.submitFor){el.dataset.submitFor=n.submitFor;el.hidden=!n.submitFor.startsWith('reply-')&&!commentDrafts.get(n.submitFor)?.trim()&&!commentImages.has(n.submitFor);}if(n.role==='AXMenuItem')el.setAttribute('role','menuitem');if(n.fieldValue!==undefined){el.value=n.fieldValue;el.dataset.previousText=n.fieldValue;}bind?.(el,n,name,path);}}));
+ document.body.dataset.nativeView=viewPath().split('/')[1]||'feed';
+ const inbox=document.body.dataset.nativeView==='messaging';
+ document.body.classList.remove('ax-tracker');document.body.classList.toggle('ax-profile',!inbox);
+ app.replaceChildren(...renderAX(scene,{profile:s.profile,literalText:inbox,bind:(el,n,name,path)=>{if(!inbox)bindProfileAX(el,n,name,path);if(n.href)el.href=n.href;if(n.action){el.dataset.action=n.action;el.dataset.id=n.id||'';}if(n.composerField){el.dataset.composerField=n.composerField;if(!n.composerField.startsWith('reply-')&&(commentDrafts.get(n.composerField)?.trim()||commentImages.has(n.composerField)))el.setAttribute('role','none');}if(n.field)el.id=n.field;if(n.anchor)el.id='anchor-'+n.anchor;if(n.submitFor){el.dataset.submitFor=n.submitFor;el.hidden=!n.submitFor.startsWith('reply-')&&!commentDrafts.get(n.submitFor)?.trim()&&!commentImages.has(n.submitFor);}if(n.role==='AXMenuItem')el.setAttribute('role','menuitem');if(n.fieldValue!==undefined){el.value=n.fieldValue;el.dataset.previousText=n.fieldValue;}bind?.(el,n,name,path);}}));
  if(searchTransition&&location.pathname.startsWith('/search/'))wrapSearchLayout();
 }
 function wrapSearchLayout(){
@@ -359,6 +388,12 @@ function personNative(id){
  panel.children[3]=axGroup([activityLink('Comments',activityURL(id,'comments'))]);
  panel.children[4]=axGroup([axGroup(recent.length?recent.map(memberActivityRow):[axText('No posts yet')]),activityLink('Show all posts',activityURL(id,'all'))]);
  sections.children[activityIndex]=section;
+ if(s.actor?.kind==='person' && s.actor.id===p.id){
+   sections.children[0].children.push(axButton('Edit profile','npc-profile-edit'));
+   const details=sections.children[1];
+   if(p.education)details.children.push({role:'AXHeading',title:'Education',children:[axText('Education')]},axText(p.education));
+   if(p.interests?.length)details.children.push({role:'AXHeading',title:'Interests',children:[axText('Interests')]},axText(p.interests.join(' · ')));
+ }
  paintNative(scene,(el,n,name)=>{if(name.startsWith('Invite '+p.name)){el.dataset.action='connect';el.dataset.id=p.id;}if(name.startsWith('Pending,')||name==='Message'){el.dataset.action=p.connection==='pending'?'pending':'message';el.dataset.id=p.id;}if(name==='More'){el.dataset.action='person-more';el.dataset.id=p.id;}if(name===company(p.company)?.name){el.dataset.action='company-view';el.dataset.id=p.company;}});return true;
 }
 function inviteNative(id,note=false){
@@ -458,7 +493,7 @@ function updateMentionChoices(input) {
   for (const entity of choices) {
     const option = document.createElement('button');
     option.type='button';option.textContent=entity.name;
-    option.setAttribute('aria-label',entity.name+' '+(entity.industry?'Company • '+entity.industry:(entity.connection==='connected'?'1st':entity.degree||'2nd')+' • '+entity.role));
+    option.setAttribute('aria-label',s.actor?[entity.name,entity.role||entity.industry].filter(Boolean).join(' · '):entity.name+' '+(entity.industry?'Company • '+entity.industry:(entity.connection==='connected'?'1st':entity.degree||'2nd')+' • '+entity.role));
     option.addEventListener('click',()=>{
       const start = caret-match[1].length-1;
       input.setRangeText(entity.name+' ',start,caret,'end');
@@ -470,7 +505,7 @@ function updateMentionChoices(input) {
     const row=document.createElement('div');row.setAttribute('role','group');row.append(option);rows.append(row);
   }
   let portal=document.querySelector('[data-axpath="0.6"]');
-  if(input.id==='post-text'){
+  if(input.id==='post-text' && !s.actor){
     const root=document.querySelector('[data-axpath="0"]');
     portal=root.querySelector(':scope > [data-mention-portal]');
     if(!portal){portal=document.createElement('div');portal.setAttribute('role','group');portal.dataset.mentionPortal='';root.append(portal);}
@@ -484,8 +519,9 @@ function updateMentionChoices(input) {
 function bindSocialCard(card,post) {
   if(post.memberReactions?.length){
     const reactions=post.memberReactions.map(entry=>{
-      const member=person(entry.author);
-      return activityLink(member.name+' · '+entry.kind,'/in/'+member.id+'/');
+      const org=entry.authorType==='company';
+      const member=org?company(entry.author):person(entry.author);
+      return activityLink((member?.name||'Member')+' · '+entry.kind,org?'/company/'+entry.author+'/home/':'/in/'+entry.author+'/');
     });
     card.children.push(axGroup([axText(reactions.length+' member reactions'),...reactions]));
   }
@@ -546,7 +582,7 @@ function sharePost(postId,query=''){
 
 const companyTopics=['Service request','Request a demo','Support','Careers','Other'];
 function companyMessage(id){
-  if ((s.messages || []).some(message => message.recipient === id)) {
+  if ((s.messages || []).some(message => message.peer === id)) {
     companyContentNative(id,'home',true);
     return;
   }
@@ -568,26 +604,32 @@ function companyMessage(id){
 
 function messagingNative(recipient) {
   const all = s.messages || [];
-  const contacts = [...new Set(all.slice().reverse().map(m=>m.recipient))];
-  const selected = recipient || contacts[0];
-  const entity = id=>company(id)||person(id);
+  const owner=s.actor?.id||'me';
+  const contacts=[...new Set(all.slice().reverse().map(m=>m.peer))];
+  const entity=id=>id==='me'?(s.messagingUser||s.profile):company(id)||person(id);
+  const selected=recipient || (s.actor?'me':contacts[0]);
+  const peer=selected && selected!==owner && (!s.actor || selected==='me') && entity(selected);
   const group = (...children)=>axGroup(children);
   const heading = title=>({role:'AXHeading',title,children:[axText(title)]});
   const threadURL = id=>'/messaging/?recipient='+encodeURIComponent(id);
   const list = {role:'AXList',title:'Conversation List',children:[group()]};
   for(const id of contacts) {
-    const last=all.filter(m=>m.recipient===id).at(-1);
-    const summary=last.post?'You sent a post':'You: '+last.text;
+    const last=all.filter(m=>m.peer===id).at(-1);
+    const prefix=last.sender===owner?'You':entity(id)?.name||id;
+    const summary=last.post?prefix+' sent a post':prefix+': '+last.text;
     const title=heading(entity(id)?.name || id);
     title.action='open-thread';title.id=id;
     const row=group(group(group(group(group(),title,group(),axText(last.at.slice(0,10)),group(axText(summary))))));
-    row.action='open-thread';row.id=id;
+    row.action='open-thread';row.id=id;row.contactName=entity(id)?.name||id;
     list.children.push(row);
   }
   const messages={role:'AXList',children:[group()]};
-  for(const m of all.filter(m=>m.recipient===selected)){
+  for(const m of all.filter(m=>m.peer===selected)){
     const post=s.posts.find(p=>p.id===m.post);
-    const author={role:'AXLink',title:s.profile.name,href:'/in/'+s.profile.slug+'/'};
+    const sender=entity(m.sender);
+    const senderName=sender?.name||'Participant';
+    const href=m.sender==='me'?'/in/'+encodeURIComponent(sender.slug)+'/':npcPath(m.sender,!!company(m.sender));
+    const author={role:'AXLink',title:senderName,href};
     const body=group(group(axText(m.text)),group());
     const contents=group(author,group(author),body);
     if(post){
@@ -595,17 +637,59 @@ function messagingNative(recipient) {
       const postLink=(title)=>({role:'AXLink',title,href,children:[axText(title)]});
       contents.children.push(group(group(postLink(by+', graphic.'),group(postLink('View: '+by)),group(postLink(post.text)))));
     }
-    messages.children.push(group(group(),axText(s.profile.name+' sent a message'),contents));
+    const messageRow=group(group(),axText(senderName+' sent a message'),contents);
+    messageRow.message=m;
+    messages.children.push(messageRow);
   }
-  const name=entity(selected)?.name||'';
+  const name=peer?.name||'';
   const titleLink={role:'AXLink',title:name,href:threadURL(selected||''),children:[heading(name)]};
   const thread=group(group(group(group(group(titleLink)),group(),group(group(messages)))));
   const inbox=group(heading('Messaging'),group(),group(),group(),group(),group(),group(group(),group(list)),thread);
-  const navBar=group({role:'AXLink',title:'Home',href:'/feed/'});
+  const navBar=group({role:'AXLink',title:'Home',href:s.feedPath||'/feed/'});
   const shell=group(group(),group(),group(),group(),group(group(),navBar,group(group(inbox))));
+  const oldHistory=app.querySelector('.message-history');
+  const sameThread=oldHistory?.dataset.peer===selected;
+  const keepScroll=sameThread && oldHistory.scrollHeight-oldHistory.scrollTop-oldHistory.clientHeight>32;
+  const scrollTop=oldHistory?.scrollTop||0;
+  const switchLink=document.getElementById('portal-account');
+  if(switchLink)document.body.append(switchLink);
+  document.body.classList.remove('npc-feed');
   paintNative({role:'AXWebArea',children:[shell]},(el,n)=>{
+    if(n===inbox)el.classList.add('message-inbox');
+    if(n===navBar)el.classList.add('message-nav');
+    if(n===inbox.children[6])el.classList.add('message-conversations');
+    if(n===thread)el.classList.add('message-thread');
+    if(n===messages){el.classList.add('message-history');el.dataset.peer=selected||'';}
+    if(n.contactName){
+      el.classList.add('message-contact-row');el.classList.toggle('current',n.id===selected);
+      el.dataset.initials=n.contactName.split(/\s+/).slice(0,2).map(word=>word.match(/[\p{L}\p{N}]/u)?.[0]||'').join('').toUpperCase();
+    }
+    if(n.message){
+      el.classList.add('message-entry');el.classList.toggle('outgoing',n.message.sender===owner);
+      const stamp=document.createElement('time');stamp.dateTime=n.message.at;
+      stamp.textContent=new Date(n.message.at).toLocaleString('en-GB',{timeZone:'Asia/Dubai',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
+      el.append(stamp);
+    }
     if(n.action==='open-thread' && n.role==='AXGroup' && n.id){el.tabIndex=0;el.onkeydown=e=>{if(e.key==='Enter')go(threadURL(n.id));};}
   });
+  const bar=app.querySelector('.message-nav');
+  bar.insertAdjacentHTML('beforeend','<strong class="message-brand">SimKedin</strong>');
+  if(switchLink)bar.append(switchLink);
+  const history=app.querySelector('.message-history');
+  history.scrollTop=keepScroll?scrollTop:history.scrollHeight;
+  if(!s.actor){
+    const options=rows=>rows.map(r=>'<option value="'+esc(r.id)+'">'+esc(r.name)+'</option>').join('');
+    app.querySelector('.message-conversations').insertAdjacentHTML('beforeend','<label for="message-contact">New message</label><select id="message-contact"><option value="">Choose a recipient</option><optgroup label="People">'+options(s.people)+'</optgroup><optgroup label="Companies">'+options(s.companies)+'</optgroup></select>');
+  }
+  if(peer){
+    const firstCompany=company(selected) && !contacts.includes(selected);
+    const topic=firstCompany?'<label for="inbox-topic">Conversation topic</label><select id="inbox-topic">'+companyTopics.map(t=>'<option>'+esc(t)+'</option>').join('')+'</select>':'';
+    app.querySelector('.message-thread').insertAdjacentHTML('beforeend','<div class="message-compose" data-peer="'+esc(selected)+'">'+topic+
+      area('Message to '+name,'inbox-text','',firstCompany?750:10000)+btn('Send','send-direct',selected,'primary')+'</div>');
+  }else{
+    app.querySelector('.message-thread').insertAdjacentHTML('beforeend','<p>Choose a recipient to start a conversation.</p>');
+  }
+
 }
 
 function employerSite(c,job){
@@ -639,6 +723,7 @@ function attachCommentImage(field){
 function commentComposer(post,replyKey){
  const field=replyKey?'reply-'+replyKey:'comment-'+post.id;
  const editor=structuredClone(axAt(axTemplates['suite-own-post'],'0.5.0.1.0.0.12'));
+ if(s.actor) axReplace(editor,{'Muhammad Ali':s.actor.name});
  const input=axAt(editor,'1.0');
  input.field=field;
  input.fieldValue=commentDrafts.get(field)||'';
@@ -769,13 +854,15 @@ function hiddenPostRow(id){
 }
 function feedNative(){
  const scene=structuredClone(axTemplates['suite-feed']),posts=axAt(scene,'0.5.0.1.0');
+ if(s.actor) axReplace(scene,{'Muhammad Ali':s.actor.name,'Professional Freelancer':s.profile.headline});
  const shell=posts.children[0],sample=axAt(axTemplates.post,'0.5.0.1.0.0');
- posts.children=[shell,axGroup([axButton('Sort by: '+(feedRecent?'Recent':'Top'),'feed-sort','')]),...(feedRecent?s.posts.slice().sort((a,b)=>Date.parse(b.at)-Date.parse(a.at)):s.posts).filter(p=>p.id===hiddenPostFeedback||!s.hiddenPosts?.includes(p.id)).slice(0,20).map(p=>{if(p.id===hiddenPostFeedback)return hiddenPostRow(p.id);const row=structuredClone(sample);axReplace(row,{'Aleksei Pupyshev':person(p.author)?.name||s.profile.name,'Utana Agentic Technologies LLC':p.authorType==='company'?(company(p.company)?.name||'Company'):(person(p.author)?.name||s.profile.name)});row.children[6]=axGroup([axText(p.text)]);axWalk(row,n=>{if(n.role==='AXButton'&&String(n.title).startsWith('Reaction button state:')){n.title='Reaction button state: '+(p.reaction||'no reaction');n.action='like';n.id=p.id;}if(['Repost','Comment','Open reactions menu'].includes(n.title)){n.action=n.title==='Comment'?'comment':'open-post';n.id=p.id;}});decoratePostImages(row,p);inlineDiscussion(row,p);return axGroup([row]);})];
+ posts.children=[shell,axGroup([axButton('Sort by: '+(feedRecent?'Recent':'Top'),'feed-sort','')]),...(feedRecent?s.posts.slice().sort((a,b)=>Date.parse(b.at)-Date.parse(a.at)):s.posts).filter(p=>p.id===hiddenPostFeedback||!s.hiddenPosts?.includes(p.id)).slice(0,20).map(p=>{if(p.id===hiddenPostFeedback)return hiddenPostRow(p.id);const row=structuredClone(sample);axReplace(row,{'Aleksei Pupyshev':person(p.author)?.name||s.profile.name,'Utana Agentic Technologies LLC':p.authorType==='company'?(company(p.company)?.name||'Company'):(person(p.author)?.name||s.profile.name)});row.children[6]=axGroup([axText(p.text)]);axWalk(row,n=>{if(n.role==='AXButton'&&String(n.title).startsWith('Reaction button state:')){n.title='Reaction button state: '+(p.reaction||'no reaction');n.action='like';n.id=p.id;}if(['Repost','Comment','Open reactions menu'].includes(n.title)){n.action=n.title==='Comment'?'comment':s.actor && n.title==='Open reactions menu'?'reactions':'open-post';n.id=p.id;}});decoratePostImages(row,p);inlineDiscussion(row,p);return axGroup([row]);})];
  if(s.feedRecommendations!==false)posts.children.splice(2,0,trendingCompanies());
  paintNative(scene,(el,n,name)=>{if(name==='Start a post')el.dataset.action='compose';if(name==='Photo')el.dataset.action='compose-photo';});
 }
 function composerNative(){
  nativeOverlay='composer';const scene=structuredClone(axTemplates[postDraft.image?'suite-composer-uploaded':'suite-composer']);
+ if(s.actor) axReplace(scene,{'Muhammad Ali':s.actor.name});
  paintNative(scene,(el,n,name)=>{if(n.role==='AXTextArea'){el.id='post-text';el.value=postDraft.text||'';el.dataset.previousText=el.value;el.maxLength=3000;}const a={'Dismiss':'composer-dismiss','Scheduled':'schedule','Media':'media','Post':'publish','Post to Anyone':'audience','Edit':'media','Close':'remove-image'}[name];if(a)el.dataset.action=a;});
  if(postDraft.image){
   const preview=document.querySelector('[data-axpath="0.1.1.2.0"]');
@@ -916,7 +1003,7 @@ function companyContentNative(id,tab,showConversation=false){
  if(showConversation){
   const group=(...children)=>axGroup(children);
   const title={role:'AXHeading',title:c.name,children:[{role:'AXLink',title:c.name,href:'/messaging/?recipient='+id,children:[axText(c.name)]}]};
-  const history=(s.messages||[]).filter(m=>m.recipient===id).map(m=>axGroup([axText(m.text)]));
+  const history=(s.messages||[]).filter(m=>m.peer===id).map(m=>axGroup([axText(m.sender==='me'?m.text:c.name+': '+m.text)]));
   const editor={role:'AXTextArea',title:'Write a message…',field:'company-followup'};
   const compose=group(group(group(group(editor))),axButton('Send','send-company-followup',id));
   const panel=group(group(group(),axButton('Close conversation','native-close'),title),group(group(),group(...history),compose));
@@ -933,7 +1020,38 @@ function companyContentNative(id,tab,showConversation=false){
  paintNative(scene,(el,n,name)=>{if(['Home','About','Posts','Jobs','People'].includes(name))el.href='/company/'+id+'/'+name.toLowerCase()+'/';if(name.startsWith('Following,')||name==='Follow '+c.name){el.dataset.action='follow';el.dataset.id=id;}});return true;
 }
 
+function ownCompanyPage(c,tab){
+ const scene=structuredClone(axTemplates['suite-company-home']);
+ const base='/company/'+encodeURIComponent(c.id)+'/';
+ const heading=title=>({role:'AXHeading',title,children:[axText(title)]});
+ const group=(title,items)=>axGroup([heading(title),...items]);
+ const header=axAt(scene,'0.5.0.0.0.0');
+ const [cover,logo]=header.children;
+ header.children=[cover,logo,heading(c.name),axText(c.industry),axText(c.location),axButton('Edit profile','npc-profile-edit'),axButton('Create a post','compose')];
+ const tabs=['Home','About','Posts','Jobs','People'];
+ axAt(scene,'0.5.0.0.0.1').children=[{role:'AXList',children:tabs.map(t=>activityLink(t,base+t.toLowerCase()+'/'))}];
+ const employees=s.people.filter(p=>p.company===c.id);
+ const posts=s.posts.filter(p=>p.available && p.authorType==='company' && (p.company||p.author)===c.id);
+ const postLinks=posts.map(p=>activityLink(p.text,'/feed/update/'+p.id+'/'));
+ const jobs=s.companyOpenings||[];
+ const overview=group('Overview',[axText(c.about||c.industry)]);
+ const content={
+  home:[overview,group('Recent posts',postLinks.length?[...postLinks.slice(0,3),activityLink('All company posts',base+'posts/')]:[axText('No company posts yet.')])],
+  about:[overview,...[['Tagline',c.tagline],['Website',c.website],['Company size',c.size],['Followers',c.followers],['Specialties',c.specialties?.join(' · ')]].filter(([,v])=>v!=null && v!=='').map(([title,v])=>group(title,[axText(v)])),group('Industry',[axText(c.industry)]),group('Location',[axText(c.location)])],
+  posts:[group('Company posts',postLinks.length?postLinks:[axText('No company posts yet.')])],
+  people:[group('People',employees.length?employees.map(p=>activityLink(p.name+' · '+p.role,'/in/'+p.id+'/')):[axText('No employees listed.')])],
+  jobs:[group('Open jobs',jobs.length?jobs.map(j=>axGroup([heading(j.title),axText(j.city+' · '+j.mode)])):[axText('No open jobs.')])]
+ };
+ axAt(scene,'0.5.0.0.1').children=content[tab]||content.home;
+ axAt(scene,'0.5.0.1').children=[];
+ paintNative(scene,(el,n,name)=>{
+  if(name==='Page photo')addDecoration(el,identityImage('company:'+c.id,'logo'),80);
+  if(n.role==='AXLink' && n.href===base+tab+'/')el.setAttribute('aria-current','page');
+ });
+ return true;
+}
 function companyNative(id,tab='home'){
+ if(s.actor?.kind==='company' && company(id)?.id===s.actor.id)return ownCompanyPage(company(id),tab);
  if(['home','posts'].includes(tab)&&company(id))return companyContentNative(id,tab);
  const c=company(id);if(!c)return false;
  const scene=structuredClone(axTemplates[c.following?'company':'company-unfollowed']);axReplace(scene,{'Utana Agentic Technologies LLC':c.name});
@@ -1093,11 +1211,145 @@ function activityNative(kind='all'){
  const tabs=axAt(scene,'0.5.0.1.0.1.0');if(s.activity.some(a=>a.kind==='comment')||kind==='comments')tabs.children.push(axGroup([{role:'AXLink',title:'Comments',children:[axText('Comments')]}]));
  paintNative(scene,(el,n,name)=>{if(n.role==='AXLink' && Object.hasOwn(activityTabs,name))el.href=activityURL(s.profile.slug,activityTabs[name]);});
 }
-function render(){nativeOverlay=null;const p=location.pathname.split('/').filter(Boolean);document.title=(p[0]==='in'?(p[2]==='recent-activity'?'Activity | ':'')+(person(p[1])?.name||s.profile.firstName+' '+s.profile.lastName):p[0]==='company'?(company(p[1])?.name||'Company')+': '+(p[2]||'Home'):p[0]==='jobs'&&p[1]==='view'?(s.jobs.find(j=>j.id===p[2])?.title||'Jobs'):p[0]==='jobs'?'Jobs':['jobs-tracker','my-items'].includes(p[0])?'Job tracker':p[0]==='mynetwork'&&p[1]==='invitation-manager'?'Invitation Manager':p[0]==='mynetwork'?'My Network':p[1]==='update'?'Post':'Feed')+' | LinkedIn';let content='';
+let npcFeedLimit=20;
+const reactionKinds=['Like','Celebrate','Support','Love','Insightful','Funny'];
+const npcPath=(id,org)=>org?'/company/'+encodeURIComponent(id)+'/home/':'/in/'+encodeURIComponent(id)+'/';
+const npcSection=(heading,html)=>html?'<section class="card"><h2>'+esc(heading)+'</h2>'+html+'</section>':'';
+const npcText=value=>value?'<p class="post-text">'+esc(value)+'</p>':'';
+const npcPicture=image=>image?.data?'<img class="post-image" src="'+esc(image.data)+'" alt="'+esc(image.name)+'">':'';
+function npcRichText(record){
+ const parts=[];
+ let end=0;
+ const text=record.text||'';
+ for(const ref of record.mentions||[]){
+  const org=company(ref.id),entity=org||person(ref.id);
+  if(!entity||ref.start<end||!text.startsWith(entity.name,ref.start))continue;
+  parts.push(esc(text.slice(end,ref.start)),link(entity.name,npcPath(entity.id,!!org)));
+  end=ref.start+entity.name.length;
+ }
+ return parts.join('')+esc(text.slice(end));
+}
+function npcByline(record){
+ const org=record.authorType==='company';
+ const entity=org?company(record.company||record.author):person(record.author);
+ if(!entity)return '';
+ return link(entity.name,npcPath(entity.id,org));
+}
+function npcCommentEditor(post,key){
+ const field=key?'reply-'+key:'comment-'+post.id;
+ return '<div class="npc-editor">'+area(key?'Your reply':'Add a comment',field,commentDrafts.get(field)||'',10000)+npcPicture(commentImages.get(field))+
+  '<div class="actions">'+btn('Add photo','comment-photo',field)+(commentImages.has(field)?btn('Remove photo','remove-comment-photo',field):'')+
+  btn(key?'Post reply':'Post comment',key?'reply-send':'comment-send',key||post.id,'primary')+'</div></div>';
+}
+function npcDiscussion(post){
+ const threads=new Map();
+ for(const [i,c] of post.comments.entries()){
+  if(c.hidden)continue;
+  const parent=c.parent||'';
+  if(!threads.has(parent))threads.set(parent,[]);
+  threads.get(parent).push([c,c.id||'legacy-'+i]);
+ }
+ function replies(parent){
+  return (threads.get(parent)||[]).map(([c,id])=>{
+   const key=post.id+'|'+id,kind=c.reaction||'Like',count=(c.otherReactions||0)+(c.reaction?1:0);
+   return '<div class="npc-comment"><strong>'+npcByline(c)+'</strong><p class="post-text">'+npcRichText(c)+'</p>'+npcPicture(c.image)+
+    '<div class="actions">'+btn(kind+(count?' · '+count:''),'comment-like',key,c.reaction?'selected':'','Reaction button state: '+(c.reaction||'no reaction'))+
+    btn('Reactions','comment-reactions',key)+btn('Reply','reply-open',key)+'</div>'+(replyTarget===key?npcCommentEditor(post,key):'')+replies(id)+'</div>';
+  }).join('');
+ }
+ return npcCommentEditor(post)+replies('');
+}
+function npcPost(p,detail=false){
+ const n=p.comments.filter(c=>!c.hidden).length, total=p.memberReactions?.length||0;
+ return '<article class="card npc-post"><div class="between"><strong>'+npcByline(p)+'</strong>'+
+  link(new Date(p.at).toLocaleDateString('en-GB',{timeZone:'Asia/Dubai'}),'/feed/update/'+encodeURIComponent(p.id)+'/','View post')+'</div>'+
+  '<p class="post-text">'+npcRichText(p)+'</p>'+npcPicture(p.image)+'<div class="actions">'+
+  btn((p.reaction||'Like')+(total?' · '+total:''),'like',p.id,p.reaction?'selected':'','Reaction button state: '+(p.reaction||'no reaction'))+
+  btn('Reactions','reactions',p.id)+btn(n?'Comment · '+n:'Comment','comment',p.id)+'</div>'+
+  (detail||openComments.has(p.id)?npcDiscussion(p):'')+'</article>';
+}
+function npcProfile(entity,org,tab,activity){
+ if(!entity)return npcSection('Profile unavailable','<p>This profile is unavailable in this simulation.</p>');
+ const own=entity.id===s.actor.id && org===(s.actor.kind==='company'), base='/company/'+encodeURIComponent(entity.id)+'/';
+ const img=entity.images,employer=!org&&company(entity.company);
+ const header='<section class="card npc-profile">'+(img?.cover?'<img class="npc-cover" alt="" src="'+esc(img.cover.data)+'">':'')+
+  (img?.avatar?'<img class="npc-avatar" alt="" src="'+esc(img.avatar.data)+'">':'')+'<h1>'+esc(entity.name)+'</h1>'+
+  npcText(org?entity.tagline||entity.industry:entity.role)+(employer?link(employer.name,npcPath(employer.id,true)):'')+
+  npcText(org?entity.location:[entity.city,entity.country].filter(Boolean).join(', '))+
+  (own?'<div class="row">'+btn('Edit profile','npc-profile-edit')+btn('Create a post','compose','','primary')+'</div>':'')+'</section>';
+ if(org){
+  const tabs=['Home','About','Posts','Jobs','People'];
+  const menu='<div class="card row">'+tabs.map(t=>link(t,base+t.toLowerCase()+'/')).join('')+'</div>';
+  const posts=s.posts.filter(p=>p.authorType==='company'&&(p.company||p.author)===entity.id);
+  const overview=npcSection('Overview',npcText(entity.about));
+  let body;
+  switch(tab){
+   case 'people':body=npcSection('People',s.people.filter(p=>p.company===entity.id).map(p=>'<p>'+link(p.name,npcPath(p.id,false))+' '+esc(p.role)+'</p>').join('')||'<p>No employees listed.</p>');break;
+   case 'jobs':body=npcSection('Open jobs',s.companyOpenings.filter(j=>j.company===entity.id).map(j=>'<h3>'+esc(j.title)+'</h3>'+npcText([j.city,j.mode].filter(Boolean).join(' · '))).join('')||'<p>No open jobs.</p>');break;
+   case 'about':body=overview+[['Industry',entity.industry],['Location',entity.location],['Website',entity.website],['Company size',entity.size],['Followers',entity.followers?.toString()],['Specialties',entity.specialties?.join(' · ')]].map(([k,v])=>npcSection(k,npcText(v))).join('');break;
+   case 'posts':body='<h2>Company posts</h2>'+(posts.map(p=>npcPost(p)).join('')||'<p>No company posts yet.</p>');break;
+   default:body=overview+posts.slice(0,3).map(p=>npcPost(p)).join('');
+  }
+  return header+menu+body;
+ }
+ const activityBase='/in/'+encodeURIComponent(entity.id)+'/recent-activity/';
+ const menu='<div class="card row">'+Object.entries(activityTabs).map(([label,key])=>link(label,activityBase+key+'/')).join('')+'</div>';
+ if(activity){
+  const entries=memberActivity(entity,tab);
+  return header+menu+(entries.map(({post,comment,reaction})=>comment||reaction?npcSection(reaction?reaction.kind:'Comment',npcText(comment?.text)+npcPicture(comment?.image)+link(post.text,'/feed/update/'+post.id+'/')):npcPost(post)).join('')||'<p>No activity here yet.</p>');
+ }
+ const positions=(entity.experience||[]).map(job=>'<h3>'+esc(job.title)+'</h3>'+npcText([job.company,job.startYear].filter(Boolean).join(' · '))+npcText(job.description)).join('');
+ return header+menu+npcSection('About',npcText(entity.about))+npcSection('Experience',positions)+npcSection('Education',npcText(entity.education))+
+  npcSection('Skills',npcText(entity.skills?.join(' · ')))+npcSection('Interests',npcText(entity.interests?.join(' · ')));
+}
+function renderSimulant(parts){
+ const npcSwitch=document.getElementById('portal-account');
+ document.body.className='npc-feed';delete document.body.dataset.nativeView;
+ let content,title;
+ if(parts[0]==='in'||parts[0]==='company'){
+  const org=parts[0]==='company',entity=org?company(parts[1]):person(parts[1]);
+  title=entity?.name||'Profile';
+  content=npcProfile(entity,org,parts[2]==='recent-activity'?parts[3]||'all':parts[2],parts[2]==='recent-activity');
+ }else if(parts[1]==='update'){
+  title='Post';const post=s.posts.find(p=>p.id===parts[2]);
+  content=post?npcPost(post,true):npcSection('Post unavailable','<p>This post is unavailable in this simulation.</p>');
+ }else{
+  title='Feed';
+  content='<section class="card row"><h1>Feed</h1>'+btn('Start a post','compose','','primary')+'</section>'+
+   (s.posts.slice(0,npcFeedLimit).map(p=>npcPost(p)).join('')||'<p>No posts yet.</p>')+
+   (s.posts.length>npcFeedLimit?btn('Show more posts','npc-more'):'');
+ }
+ document.title=title+' · SimKedin';
+ app.innerHTML='<header><nav>'+link('SimKedin',s.feedPath)+link('Feed',s.feedPath)+link('Messaging','/messaging/')+btn('Me','me','','quiet')+'</nav></header>'+
+  '<main><aside><section class="card"><strong>'+link(s.actor.name,myPage(),'View '+s.actor.name+'’s profile')+'</strong>'+npcText(s.profile.headline)+
+  link(s.actor.kind==='company'?'Company posts':'My activity',myPage(true))+'</section></aside><div>'+content+'</div></main>';
+ document.querySelector('header nav').append(npcSwitch);
+}
+function npcComposer(){
+ dialog('Create a post','<strong>'+esc(s.actor.name)+'</strong>'+area('Post text','post-text',postDraft.text,3000)+npcPicture(postDraft.image)+
+  '<label for="image-file">Add photo</label><input type="file" id="image-file" accept="image/*">'+(postDraft.image?btn('Remove image','remove-image'):'')+
+  '<label for="npc-schedule">Schedule in Dubai (optional)</label><input type="datetime-local" id="npc-schedule" value="'+
+  (postDraft.schedule?new Date(Date.parse(postDraft.schedule)+14400000).toISOString().slice(0,16):'')+'">',btn('Save draft','save-draft')+btn('Post','publish','','primary'));
+ document.getElementById('post-text').dataset.previousText=postDraft.text||'';
+}
+
+function render(){nativeOverlay=null;
+ const accountInInbox=app.querySelector('.message-nav #portal-account');
+ if(accountInInbox)document.body.append(accountInInbox);
+ if(s.feedPath && /^\/in\/[^/]+\/feed\/?$/.test(location.pathname) && location.pathname!==s.feedPath){
+  history.replaceState(history.state,'',s.feedPath+location.search+location.hash);
+ }
+ const p=viewPath().split('/').filter(Boolean);
+ if(s.actor && p[0]==='in' && (p[1]==='me'||(s.actor.kind==='company' && (p[1]===s.actor.id || (p[1]===s.profile.slug && !person(p[1])))))){
+  history.replaceState({},'',myPage(p[2]==='recent-activity'));return render();
+ }
+ if(p[0]==='messaging'){document.title='Messaging | SimKedin';messagingNative(new URLSearchParams(location.search).get('recipient'));return;}
+ if(s.actor)return renderSimulant(p);
+ document.title=(p[0]==='in'?(p[2]==='recent-activity'?'Activity | ':'')+(person(p[1])?.name||s.profile.firstName+' '+s.profile.lastName):p[0]==='company'?(company(p[1])?.name||'Company')+': '+(p[2]||'Home'):p[0]==='jobs'&&p[1]==='view'?(s.jobs.find(j=>j.id===p[2])?.title||'Jobs'):p[0]==='jobs'?'Jobs':['jobs-tracker','my-items'].includes(p[0])?'Job tracker':p[0]==='mynetwork'&&p[1]==='invitation-manager'?'Invitation Manager':p[0]==='mynetwork'?'My Network':p[1]==='update'?'Post':'Feed')+' | LinkedIn';let content='';
 if(p[0]==='in'&&p[2]==='recent-activity'){
  const member=person(p[1]),own=p[1]===s.profile.slug||p[1]==='me',tab=p[3]||'all';
  if((own||member) && Object.values(activityTabs).includes(tab)){
-  if(own)activityNative(tab);else memberActivityNative(member,p[1],tab);
+  if(own && !s.actor)activityNative(tab);else memberActivityNative(member,p[1],tab);
   decorateIdentityElements();
   return;
  }
@@ -1112,18 +1364,17 @@ else if(p[0]==='mynetwork'||p[0]==='search'&&p[2]==='people')content=network(p[0
 else if(p[0]==='company'){const c=company(p[1]);content=c?`<section class="wide"><article class="card"><h1>${esc(c.name)}</h1><p>${esc(c.industry)}</p><p>${esc(c.about)}</p>${btn(c.following?'Following':'Follow','follow',c.id,'','Follow '+c.name)}<h2>People</h2>${s.people.filter(p=>p.company===c.id).map(p=>`<p>${link(p.name,'/in/'+p.id+'/')} · ${esc(p.role)}</p>`).join('')}</article>${s.posts.filter(p=>person(p.author)?.company===c.id).map(postCard).join('')}</section>`:'<section class="card">Company not found</section>';}
 else if(p[0]==='search'&&p[2]==='companies'){const q=(new URLSearchParams(location.search).get('q')||'').toLowerCase();content=`<section class="wide card"><h1>Companies</h1><p>${link('People','/search/results/people/?q='+encodeURIComponent(q))} · ${link('Posts','/search/results/content/?q='+encodeURIComponent(q))} · ${link('Jobs','/jobs/?q='+encodeURIComponent(q))}</p>${s.companies.filter(c=>(c.name+' '+c.industry+' '+c.about).toLowerCase().includes(q)).map(c=>`<article class="card"><h2>${link(c.name,'/company/'+c.id+'/home/')}</h2><p>${esc(c.industry)} · ${esc(c.location)}</p><p>${esc(c.about)}</p>${btn(c.following?'Following':'Follow','follow',c.id)}</article>`).join('')}</section>`;}
 else if(p[0]==='search'&&p[2]==='content'){const q=(new URLSearchParams(location.search).get('q')||'').toLowerCase();content=`<section class="wide"><h1>Posts</h1>${s.posts.filter(p=>p.text.toLowerCase().includes(q)).map(postCard).join('')}</section>`;}
-else if(p[0]==='messaging'){document.title='Messaging | LinkedIn';messagingNative(new URLSearchParams(location.search).get('recipient'));return;}
 else if(p[0]==='sites')content=employerPage(p);
 else if(p[0]==='notifications')content=`<section class="wide card"><h1>Notifications</h1>${s.notifications.map(n=>`<p>${esc(n.text)}</p>`).join('')||'<p>No new notifications</p>'}</section>`;
 else if(p[0]==='feed'&&p[1]==='update'){const post=s.posts.find(x=>x.id===p[2]);content=`<section class="wide">${post?postCard(post):'<article class="card">Post unavailable</article>'}</section>`;}
-else content=`<section><article class="card"><div class="row">${avatar(s.profile)}${btn('Start a post','compose')}</div><div class="actions">${btn('Photo','compose-photo')}</div></article>${s.posts.slice((Math.max(1,Number(new URLSearchParams(location.search).get('page'))||1)-1)*20,Math.max(1,Number(new URLSearchParams(location.search).get('page'))||1)*20).map(postCard).join('')}<p>${link('Next posts','/feed/?page='+(Math.max(1,Number(new URLSearchParams(location.search).get('page'))||1)+1))}</p></section>${right()}`;
-document.body.classList.remove('ax-profile','ax-tracker');if(p[0]==='search'&&p[2]==='all')searchAllNative();else if(p[0]==='in'&&p[1]===s.profile.slug&&!p[2])profileAX();else if(p[0]==='in'&&!p[2]&&personNative(p[1])){}else if(p[0]==='company'&&companyNative(p[1],p[2]||'home')){}else if(p[0]==='feed'&&p[1]==='update'&&postNative(p[2])){}else if(p[0]==='jobs'&&p[1]==='view'&&jobNative(p[2])){}else if(p[0]==='jobs-tracker'||p[0]==='my-items')normalAX((new URLSearchParams(location.search).get('stage')||'saved')==='saved'?'tracker':'applied');else if(p[0]==='mynetwork'&&p[1]==='invitation-manager')(p[2]==='sent'?sentNative():normalAX('received'));else if(p[0]==='feed'&&!p[1])feedNative();else if(p[0]==='search'&&['people','companies'].includes(p[2]))searchNative(p[2]);else if(location.pathname==='/mynetwork/invite-connect/connections/')connectionsNative();else if(p[0]==='search'&&p[2]==='content')contentSearchNative();else if(p[0]==='jobs'&&p[1]==='search-results')jobNative(new URLSearchParams(location.search).get('currentJobId')||s.jobs[0].id);else app.innerHTML=nav()+`<main id="main">${side()}${content}</main>`;decorateIdentityElements();if(location.pathname==='/jobs/preferences/')preferences();}
+else content=`<section><article class="card"><div class="row">${avatar(s.profile)}${btn('Start a post','compose')}</div><div class="actions">${btn('Photo','compose-photo')}</div></article>${s.posts.slice((Math.max(1,Number(new URLSearchParams(location.search).get('page'))||1)-1)*20,Math.max(1,Number(new URLSearchParams(location.search).get('page'))||1)*20).map(postCard).join('')}<p>${link('Next posts',(s.feedPath||'/feed/')+'?page='+(Math.max(1,Number(new URLSearchParams(location.search).get('page'))||1)+1))}</p></section>${right()}`;
+document.body.classList.remove('ax-profile','ax-tracker');if(p[0]==='search'&&p[2]==='all')searchAllNative();else if(!s.actor&&p[0]==='in'&&p[1]===s.profile.slug&&!p[2])profileAX();else if(p[0]==='in'&&!p[2]&&personNative(p[1])){}else if(p[0]==='company'&&companyNative(p[1],p[2]||'home')){}else if(p[0]==='feed'&&p[1]==='update'&&postNative(p[2])){}else if(p[0]==='jobs'&&p[1]==='view'&&jobNative(p[2])){}else if(p[0]==='jobs-tracker'||p[0]==='my-items')normalAX((new URLSearchParams(location.search).get('stage')||'saved')==='saved'?'tracker':'applied');else if(p[0]==='mynetwork'&&p[1]==='invitation-manager')(p[2]==='sent'?sentNative():normalAX('received'));else if(p[0]==='feed'&&!p[1])feedNative();else if(p[0]==='search'&&['people','companies'].includes(p[2]))searchNative(p[2]);else if(location.pathname==='/mynetwork/invite-connect/connections/')connectionsNative();else if(p[0]==='search'&&p[2]==='content')contentSearchNative();else if(p[0]==='jobs'&&p[1]==='search-results')jobNative(new URLSearchParams(location.search).get('currentJobId')||s.jobs[0].id);else app.innerHTML=nav()+`<main id="main">${side()}${content}</main>`;decorateIdentityElements();if(location.pathname==='/jobs/preferences/')preferences();}
 function edit(kind){const p=s.profile;let body='',title='',foot=btn('Save','save-profile',kind,'primary');if(kind==='intro'){title='Edit intro';body=field('First name','firstName',p.firstName)+field('Last name','lastName',p.lastName)+field('Additional name','additionalName',p.additionalName)+area('Headline','headline',p.headline,220)+field('Country/Region','country',p.country)+field('City','city',p.city)+field('Industry','industry',p.industry);}if(kind==='about'){title='Edit about';body=area('About','about',p.about);}if(kind==='skills'){title='Edit skills';body=area('Skills (one per line)','skills',p.skills.join('\n'));}if(kind==='experience'){title='Edit experience';body=field('Title','exp-title',p.experience[0]?.title)+field('Company name','exp-company',p.experience[0]?.company)+area('Description','exp-description',p.experience[0]?.description);}dialog(title,body,foot);if(kind==='intro')introAX();}
 function preferences(){dialog('Job preferences',field('Job titles (comma separated)','roles',s.profile.preferences.roles.join(', '))+field('Locations (comma separated)','cities',s.profile.preferences.cities.join(', '))+field('Minimum salary (AED/month)','salary',s.profile.preferences.minimumSalary,'number'),btn('Save','save-preferences','','primary'));}
-function showComposer(){composerNative();}
+function showComposer(){if(s.actor)npcComposer();else composerNative();}
 function showMedia(){mediaNative();}
 function compose(){postDraft=structuredClone(s.draft||{text:'',image:null,schedule:null});showComposer();}
-function capturePost(){const t=document.querySelector('#post-text');if(t)postDraft.text=t.value;}
+function capturePost(){const t=document.querySelector('#post-text');if(t)postDraft.text=t.value;const schedule=document.getElementById('npc-schedule');if(schedule)postDraft.schedule=schedule.value?schedule.value+':00+04:00':null;}
 function oldShowComposer(){dialog('Create a post',`<div class="row">${avatar(s.profile)}<strong>Muhammad Ali</strong>${btn('Post to Anyone','audience')}</div><textarea class="composer" id="post-text" aria-label="Text editor for creating content" placeholder="What do you want to talk about?" maxlength="3000">${esc(postDraft.text)}</textarea>${postDraft.image?`<img class="post-image" alt="${esc(postDraft.image.name)}" src="${esc(postDraft.image.data)}"><p>${esc(postDraft.image.name)}</p>${btn('Remove image','remove-image')}`:''}<p class="muted">${postDraft.schedule?'Scheduled: '+esc(postDraft.schedule):''}</p><button aria-haspopup="dialog" data-action="media">Media</button> <a href="#scheduled" data-action="schedule">Scheduled</a>`,btn('Save draft','save-draft')+btn('Post','publish','','primary'));}
 function oldShowMedia(){dialog('Editor','<h3>Select files to begin</h3><p>Share images or a single video in your post.</p><label for="image-file">Select files</label><input id="image-file" type="file" accept="image/*">'+(postDraft.image?`<p>${esc(postDraft.image.name)}</p>`:''),btn('Back','composer-back')+btn('Next','composer-back','','primary'));}
 function startApply(id){const j=s.jobs.find(j=>j.id===id);jobDraft={job:id,firstName:s.profile.firstName,lastName:s.profile.lastName,phone:s.profile.phone,email:s.profile.email,resume:s.profile.resume,answer:s.profile.answers.years||'',...(s.applicationDrafts?.find(a=>a.job===id)||{})};step=0;showApply(j);}
@@ -1169,7 +1420,13 @@ async function handle(name,id){
  case 'choose-recipient':{const [post,recipient]=id.split('|');shareRecipient=shareRecipient===recipient?null:recipient;sharePost(post);break;}
  case 'deliver-post':await action('send-message',{recipient:shareRecipient,post:id,text:document.getElementById('share-note')?.value});render();toast('Message sent');break;
  case 'open-thread':go('/messaging/?recipient='+encodeURIComponent(id));break;
- case 'open-messaging':go('/messaging/');break;
+ case 'open-messaging':await load();go('/messaging/');break;
+ case 'send-direct':{
+  const input=document.getElementById('inbox-text');
+  await action('send-message',{recipient:id,text:input.value,topic:document.getElementById('inbox-topic')?.value});
+  if(input.isConnected){history.replaceState(history.state,'','/messaging/?recipient='+encodeURIComponent(id));render();}
+  break;
+ }
  case 'company-message':companyMessage(id);break;
  case 'send-company-followup':await action('send-message',{recipient:id,text:document.getElementById('company-followup').value});companyMessage(id);break;
  case 'deliver-company':await action('send-message',{recipient:id,topic:document.getElementById('company-topic').value,text:document.getElementById('company-message').value});render();toast('Message sent');break;
@@ -1201,8 +1458,10 @@ async function handle(name,id){
  }
 
  case 'refresh-state':await load();render();break;
+ case 'npc-more':npcFeedLimit+=20;render();break;
  case 'home':go('/feed/');break;
- case 'me':dialog('Me',`<div class="menu">${link('View profile','/in/'+s.profile.slug+'/')}${link('My activity','/in/'+s.profile.slug+'/recent-activity/all/')}</div>`);break;
+ case 'npc-profile-edit':location.assign('/simulant/profile');break;
+ case 'me':dialog('Me',`<div class="menu">${link(s.actor?.kind==='company'?'View company page':'View profile',myPage())}${link(s.actor?.kind==='company'?'Company posts':'My activity',myPage(true))}</div>`);break;
  case 'dismiss':if(nativeOverlay){nativeOverlay=null;render();break;}if(modal.querySelector('#post-text')){capturePost();dialog('Save this post?', '<p>You can save your draft and finish it later.</p>',btn('Discard','discard-post')+btn('Save draft','save-draft','','primary'));}else if(modal.querySelector('[id^="apply-"]')||modal.querySelector('#resume-file')){dialog('Discard application?','<p>Your application has not been submitted.</p>',btn('Back','apply-show')+btn('Discard','close','','primary'));}else close();break;
  case 'close':close();break;
  case 'add-section':dialog('Add to profile',`<div class="menu">${btn('Add about','edit-about')}${btn('Add skills','edit-skills')}${btn('Add experience','edit-experience')}</div>`);break;
@@ -1263,6 +1522,7 @@ async function handle(name,id){
  case 'expand-replies':expandedReplies.add(id);render();break;
  case 'reply-open':replyTarget=id;optionsTarget=null;render();document.getElementById('reply-'+id)?.focus();break;
  case 'comment-reactions':{
+  if(s.actor){dialog('Reactions',reactionKinds.map(r=>btn(r,'comment-react',id+'|'+r)).join(' '));break;}
   nativeOverlay='comment-reactions';
   const dismiss=axButton('Dismiss','native-close');
   const picker=axGroup([dismiss,{role:'AXList',children:['Like','Celebrate','Support','Love','Insightful','Funny'].map(r=>axButton(r,'comment-react',id+'|'+r))},dismiss]);
@@ -1270,7 +1530,7 @@ async function handle(name,id){
   document.querySelector('[data-action=comment-react]')?.focus();break;
  }
  case 'comment-react':{
-  const [post,comment,reaction]=id.split('|');await action('comment-option',{post,comment,operation:'comment-react',reaction});render();break;
+  const [post,comment,reaction]=id.split('|');await action('comment-option',{post,comment,operation:'comment-react',reaction});if(s.actor)close();render();break;
  }
  case 'comment-options':optionsTarget=optionsTarget===id?null:id;render();break;
  case 'more-comments':shownComments.set(id,Infinity);render();break;
@@ -1295,7 +1555,7 @@ async function handle(name,id){
  }
 }
 document.addEventListener('click',async e=>{const el=e.target.closest('[data-action],a');if(!el)return;if(el.dataset.action){e.preventDefault();
- const submitting=['deliver-company','deliver-post','comment-send','reply-send'].includes(el.dataset.action);
+ const submitting=['send-direct','send-company-followup','deliver-company','deliver-post','comment-send','reply-send'].includes(el.dataset.action);
  if(submitting && el.disabled)return;
  if(submitting)el.disabled=true;
  handle(el.dataset.action,el.dataset.id).catch(fail).finally(()=>{if(submitting && el.isConnected)el.disabled=false;});
@@ -1312,7 +1572,38 @@ document.addEventListener('keydown',e=>{
  }
 });
 document.addEventListener('submit',e=>{e.preventDefault();const f=e.target,fd=new FormData(f);if(f.id==='search')go('/search/results/all/?keywords='+encodeURIComponent(fd.get('q')));if(f.id==='job-search')go('/jobs/?'+new URLSearchParams([...fd.entries()]));if(f.id==='people-search')go('/search/results/people/?'+new URLSearchParams({q:fd.get('people-q'),city:fd.get('city')}));});
-document.addEventListener('change',async e=>{if(e.target.dataset.stage){await load();go('/jobs-tracker/?stage='+e.target.dataset.stage);return;}if(!['image-file','resume-file'].includes(e.target.id))return;try{const file=e.target.files[0];if(!file)return;if(file.size>(e.target.id==='resume-file'?2_000_000:5_000_000))throw Error(e.target.id==='resume-file'?'Choose a résumé smaller than 2 MB':'Choose a file smaller than 5 MB');if(e.target.id==='image-file'&&!file.type.startsWith('image/'))throw Error('Choose an image');const data=await readFileData(file);const asset={name:file.name,type:file.type,size:file.size,data};if(e.target.id==='image-file'){postDraft.image=asset;mediaNative(false);}else{jobDraft.resume=asset;showApply();}}catch(e){fail(e);}});
+document.addEventListener('change',e=>{
+ if(e.target.id==='message-contact' && e.target.value)go('/messaging/?recipient='+encodeURIComponent(e.target.value));
+});
+document.addEventListener('change',async e=>{if(e.target.dataset.stage){await load();go('/jobs-tracker/?stage='+e.target.dataset.stage);return;}if(!['image-file','resume-file'].includes(e.target.id))return;try{const file=e.target.files[0];if(!file)return;if(file.size>(e.target.id==='resume-file'?2_000_000:5_000_000))throw Error(e.target.id==='resume-file'?'Choose a résumé smaller than 2 MB':'Choose a file smaller than 5 MB');if(e.target.id==='image-file'&&!file.type.startsWith('image/'))throw Error('Choose an image');const data=await readFileData(file);const asset={name:file.name,type:file.type,size:file.size,data};if(e.target.id==='image-file'){if(s.actor)capturePost();postDraft.image=asset;if(s.actor)npcComposer();else mediaNative(false);}else{jobDraft.resume=asset;showApply();}}catch(e){fail(e);}});
 document.addEventListener('keydown',e=>{if(e.key!=='Escape'||modal.open)return;if(document.getElementById('mention-choices')){document.getElementById('mention-choices').remove();return;}if(memberMenuPost){memberMenuPost=null;render();return;}if(optionsTarget){const key=optionsTarget;optionsTarget=null;render();document.querySelector('[data-action=comment-options][data-id="'+CSS.escape(key)+'"]')?.focus({preventScroll:true});}else if(ownMenuPost||companyMenuPost){ownMenuPost=null;companyMenuPost=null;render();}else if(repostOpen){repostOpen=false;render();}else if(nativeOverlay?.startsWith('apply-'))handle('native-apply-dismiss').catch(fail);else if(nativeOverlay){nativeOverlay=null;render();}});
 modal.addEventListener('cancel',e=>{e.preventDefault();handle('dismiss').catch(fail);});window.addEventListener('popstate',()=>{searchTransition=Boolean(history.state?.searchTransition);if(modal.open)close();render();});
-try{await load();render();}catch(e){app.innerHTML='<main><section class="card full"><h1>Unable to load</h1><p>'+esc(e.message)+'</p></section></main>';}
+let checkingInbox=false;
+async function refreshInbox(){
+ if(checkingInbox || !s || !/^\/messaging\/?$/.test(location.pathname))return;
+ const before=s,url=location.href;
+ checkingInbox=true;
+ try{
+  const response=await fetch('/api/messages');
+  if(before!==s || location.href!==url)return;
+  if([401,409].includes(response.status)){location.reload();return;}
+  if(!response.ok)return;
+  const next=await response.json();
+  if(before!==s || location.href!==url)return;
+  if(next.actor!==s.actor?.id || next.simulationId!==s.simulationId || next.timelineEpoch!==(s.timelineEpoch||0)){location.reload();return;}
+  if(JSON.stringify(next.messages)===JSON.stringify(s.messages))return;
+  const composer=document.querySelector('.message-compose'),input=document.getElementById('inbox-text');
+  if(composer?.querySelector('button:disabled'))return;
+  const draft=input?.value,focus=document.activeElement?.id,topic=document.getElementById('inbox-topic')?.value;
+  const start=input?.selectionStart,end=input?.selectionEnd;
+  s.messages=next.messages;
+  messagingNative(new URLSearchParams(location.search).get('recipient')||composer?.dataset.peer);
+  const field=document.getElementById('inbox-text'),select=document.getElementById('inbox-topic');
+  if(field && draft!=null){field.value=draft;field.setSelectionRange(start,end);}
+  if(topic && select)select.value=topic;
+  if(focus)document.getElementById(focus)?.focus({preventScroll:true});
+ }catch{}finally{checkingInbox=false;}
+}
+setInterval(refreshInbox,3500);
+window.addEventListener('focus',refreshInbox);
+try{await load();if(!s.actor)axTemplates=await loadAXTemplates();render();}catch(e){app.innerHTML='<main><section class="card full"><h1>Unable to load</h1><p>'+esc(e.message)+'</p></section></main>';}
