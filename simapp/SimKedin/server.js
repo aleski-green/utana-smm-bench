@@ -148,7 +148,7 @@ function update(action, payload, clock, request) {
     if (request.headers['x-actor'] && !actor) throw Object.assign(Error('Account changed. Reload the feed.'),{status:409});
     if (actor) {
       if (actor.simulation!==simulation || actor.id!==request.headers['x-actor']) throw Object.assign(Error('NPC changed. Reload the feed.'),{status:409});
-      const social=['draft','discard-draft','publish','react','comment','send-message'].includes(action);
+      const social=['draft','discard-draft','publish','react','comment','send-message','invite','withdraw','accept-invite'].includes(action);
       const commentReaction=action==='comment-option' && ['comment-like','comment-react'].includes(payload?.operation);
       if (!social && !commentReaction) throw Object.assign(Error('This action is unavailable to simulants.'),{status:403});
     }
@@ -303,13 +303,19 @@ function appState(state, clock, actor, simulation) {
     }
   }
   view.messages=mailbox(state,actor,now);
+  const owner=actor?.id||'me';
+  // Legacy invitations were sent by Ali and identify the recipient as person.
+  const invitations=view.invitations.map(i=>({...i,sender:i.sender||'me',recipient:i.recipient||i.person}));
+  view.invitations=invitations.filter(i=>i.sender===owner).map(i=>({...i,person:i.recipient}));
+  view.receivedInvitations=invitations.filter(i=>i.recipient===owner && i.status==='pending');
   if (!actor) return view;
+  const member=(actor.kind==='company'?view.companies:view.people).find(p=>p.id===actor.id);
+  const userConnection=member.connection||'none';
   for(const person of view.people){
     for(const key of ['connection','degree','following','blocked'])delete person[key];
   }
-  for(const org of view.companies)delete org.following;
+  for(const org of view.companies){delete org.following;delete org.connection;}
   const candidate=view.profile;
-  const member=(actor.kind==='company'?view.companies:view.people).find(p=>p.id===actor.id);
   const profile={...member,slug:member.slug||member.id,headline:member.role||member.tagline||member.industry,
     firstName:member.name,lastName:'',city:member.city||member.location||'',country:member.country||'',
     skills:member.skills||[],interests:member.interests||[],services:[],experience:member.experience||[],education:member.education||''};
@@ -326,12 +332,13 @@ function appState(state, clock, actor, simulation) {
     for (const comment of post.comments||[]) if(comment.author==='me') comment.author=candidateId;
   }
   return {actor:{id:actor.id,kind:actor.kind,name:member.name},profile,people:view.people,companies:view.companies,
-    messages:view.messages,messagingUser:{id:'me',name:candidate.name,slug:candidate.slug},
+    receivedInvitations:view.receivedInvitations,invitations:view.invitations,noteLength:view.limits.noteLength,
+    messages:view.messages,messagingUser:{connection:userConnection,id:'me',name:candidate.name,slug:candidate.slug},
     posts:view.posts,draft:drafts[actor.id]||null,scheduled:view.scheduled.filter(p=>p.author===actor.id),
     clock:view.clock,simulationId:view.simulationId,feedPath:view.feedPath,timelineEpoch:view.timelineEpoch,
     companyOpenings:view.jobs.filter(job=>!job.closed)
       .map(({company,title,city,mode})=>({company,title,city,mode})),
-    jobs:[],activity:[],applications:[],applicationDrafts:[],invitations:[],savedJobs:[],notifications:[]};
+    jobs:[],activity:[],applications:[],applicationDrafts:[],savedJobs:[],notifications:[]};
 
 }
 
@@ -402,11 +409,32 @@ function apply(s,action,p={},now,actor){
   owner[draftKey]=null;result={id:post.id};break;
  }
  case 'invite': {
-  const person=s.people.find(x=>x.id===p.person);demand(person,'Profile not found');demand(person.canInvite,'This member is not accepting invitations');demand(person.connection==='none','An invitation or connection already exists');
-  demand(typeof p.note==='string'&&p.note.length<=s.limits.noteLength,`Your note must be at most ${s.limits.noteLength} characters`);if(p.note)demand(s.limits.notes>0,'You have reached your personalized invitation limit');
-  if(p.note)s.limits.notes--;person.connection='pending';s.invitations.push({id:`inv-${++s.seq}`,person:p.person,note:p.note,status:'pending',at:now});break;
+  const sender=actor?.id||'me', recipient=p.person;
+  demand(!actor || recipient==='me','Choose the user in this simulation.');
+  const peer=actor?.id||recipient;
+  const member=s.people.find(x=>x.id===peer)||s.companies.find(x=>x.id===peer);
+  demand(member,'Profile not found');
+  demand(actor || member.canInvite!==false,'This member is not accepting invitations');
+  demand((member.connection||'none')==='none','An invitation or connection already exists');
+  demand(typeof p.note==='string'&&p.note.length<=s.limits.noteLength,`Your note must be at most ${s.limits.noteLength} characters`);
+  if(!actor && p.note){demand(s.limits.notes>0,'You have reached your personalized invitation limit');s.limits.notes--;}
+  member.connection='pending';
+  s.invitations.push({id:`inv-${++s.seq}`,person:peer,sender,recipient,note:p.note,status:'pending',at:now});
+  break;
  }
- case 'withdraw': {const inv=s.invitations.find(x=>x.person===p.person&&x.status==='pending');demand(inv,'No pending invitation');inv.status='withdrawn';s.people.find(x=>x.id===p.person).connection='none';break;}
+ case 'accept-invite':
+ case 'withdraw': {
+  const owner=actor?.id||'me',accept=action==='accept-invite';
+  const inv=s.invitations.find(i=>i.status==='pending' && (accept
+    ? (i.recipient||i.person)===owner && i.id===p.id
+    : (i.sender||'me')===owner && (i.recipient||i.person)===p.person));
+  demand(inv,'No pending invitation');
+  const peer=inv.person;
+  const member=s.people.find(x=>x.id===peer)||s.companies.find(x=>x.id===peer);
+  inv.status=accept?'accepted':'withdrawn';
+  member.connection=accept?'connected':'none';
+  break;
+ }
  case 'follow': {const c=s.companies.find(x=>x.id===p.company);demand(c,'Company not found');c.following=!c.following;break;}
  case 'react': {const post=findPost(s,p.post,now);demand(post?.available,'This post is no longer available');demand(!post.fail,'Your reaction could not be saved. Please try again later.');demand(['Like','Celebrate','Support','Love','Insightful','Funny',null].includes(p.reaction),'Unknown reaction');setActorReaction(post,actor,p.reaction,now);break;}
  case 'comment': {

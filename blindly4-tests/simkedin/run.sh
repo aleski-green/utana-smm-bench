@@ -14,7 +14,7 @@ if [ ! -x "${BLINDLY4_BIN:-../blindly4/.build/release/blindly4}" ]; then
   ../blindly4/macos/build.sh
 fi
 export LEAN_PATH="$build${LEAN_PATH:+:$LEAN_PATH}"
-export CASE="${CASE:-24/}"
+export CASE="${CASE:-24/,participants/}"
 compiler=$(dirname "$(command -v "$lean")")/leanc
 if [ -x "$compiler" ]; then
   "$lean" -o "$build/preps.olean" -c "$build/preps.c" preps.lean

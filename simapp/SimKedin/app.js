@@ -207,7 +207,22 @@ function trackerPage(){
  const rows=stage==='applied'?applied.map(a=>({job:a.job,at:a.at,status:'Applied'})):stage==='saved'?s.savedJobs.map(job=>({job,status:'Saved'})):stage==='in-progress'?(s.applicationDrafts||[]).map(a=>({job:a.job,status:'In Progress',at:a.at})):[];
  return `<section class="wide card"><h1>Job tracker</h1><div class="row">${stages.map(([id,label,count])=>`<label><input type="checkbox" class="inline" data-stage="${id}" ${stage===id?'checked':''}>${label}${id==='archived'?'':' · '+count}</label>`).join('')}</div>${rows.map(r=>{const j=s.jobs.find(j=>j.id===r.job);return `<article class="card"><h2>${link(j?.title||r.job,'/jobs/view/'+r.job+'/')}</h2><p>${esc(company(j?.company)?.name||'')} · ${esc(j?.city||'')}</p><p>${r.status}${r.at?' · '+esc(r.at):''}</p></article>`;}).join('')||`<h2>${stage==='saved'?'No jobs here':'No matches'}</h2>`}</section>`;
 }
-function invitationsPage(sent){return `<section class="wide card"><h1>Manage invitations</h1><div class="row"><a href="/mynetwork/invitation-manager/" ${!sent?'aria-current="page"':''}>Received</a><a href="/mynetwork/invitation-manager/sent/" ${sent?'aria-current="page"':''}>Sent</a></div>${sent?(s.invitations.filter(i=>i.status==='pending').map(i=>`<article class="card"><h2>${link(person(i.person).name,'/in/'+i.person+'/')}</h2><p>${esc(person(i.person).role)}</p><p>Sent ${esc(i.at)}</p><p>${esc(i.note)}</p>${btn('Withdraw','withdraw',i.person)}</article>`).join('')||'<p>No sent invitations</p>'):'<p>No new invitations</p>'}</section>`;}
+function invitePeer(id){
+ return id==='me' && s.actor?s.messagingUser:company(id)||person(id);
+}
+function inviteProfile(id){
+ return id==='me'?'/in/'+encodeURIComponent(s.messagingUser.slug)+'/':npcPath(id,!!company(id));
+}
+function invitationsPage(sent){
+ const rows=sent?s.invitations.filter(i=>i.status==='pending'):s.receivedInvitations;
+ const cards=rows.map(i=>{
+  const id=sent?i.person:i.sender,name=invitePeer(id).name;
+  return '<article class="card"><h2>'+link(name,inviteProfile(id))+'</h2>'+npcText(i.note||'No note')+
+   (sent?btn('Withdraw','withdraw',id):btn('Accept','accept-invite',i.id,'','Accept invitation from '+name))+'</article>';
+ });
+ return '<section class="wide card"><h1>Manage invitations</h1><div class="row">'+link('Received','/mynetwork/invitation-manager/')+
+  link('Sent','/mynetwork/invitation-manager/sent/')+'</div>'+(cards.join('')||(sent?'<p>No sent invitations</p>':'<p>No new invitations</p>'))+'</section>';
+}
 function bindProfileAX(el,n,name,path){
  const actions={'Edit intro':'edit-intro','Add section':'add-section','Open to':'preferences','Create a post':'compose','Home, 1 new notification':'home','Me':'me','Save':'save-profile','Dismiss':'dismiss','Resources':'profile-resources'};
  if(actions[name]){el.dataset.action=actions[name];if(name==='Save')el.dataset.id='intro';}
@@ -293,12 +308,16 @@ function normalAX(kind){
   function update(n){for(const k of ['title','description','value'])if(typeof n[k]==='string')n[k]=n[k].replace(/(Saved|Applied|In Progress) · 0/g,(_,label)=>label+' · '+counts[label]);for(const c of n.children||[])update(c);}
   update(scene);
   if(rows.length){primary.children[3]=group(rows.map(r=>{const j=s.jobs.find(j=>j.id===r.job);return group([heading(j?.title||r.job),linkNode(j?.title||r.job,'/jobs/view/'+r.job+'/'),group([text(company(j?.company)?.name||'')]),group([text(r.status+(r.at?' · '+r.at:''))])]);}));if(kind==='tracker')primary.children[4]=group([]);}
- }else if(kind==='sent'){
-  const pending=s.invitations.filter(i=>i.status==='pending');
-  if(pending.length)primary.children[2]=group(pending.map(i=>group([linkNode(person(i.person).name,'/in/'+i.person+'/'),group([text(person(i.person).role)]),group([text('Sent '+i.at)]),group([text(i.note)]),{role:'AXButton',title:'Withdraw',action:'withdraw',id:i.person}])));
  }else if(kind==='received'){
-  // The observed account has no incoming invitations. Suggestions use fixture people.
-  primary.children[2].children=primary.children[2].children.slice(0,2).concat(s.people.map(p=>group([linkNode(p.name,'/in/'+p.id+'/'),group([text(p.role)]),{role:'AXButton',title:p.connection==='none'?'Invite '+p.name+' to connect':p.connection==='pending'?'Pending':'Message',action:p.connection==='none'?'connect':p.connection==='pending'?'pending':'message',id:p.id}])));
+  const incoming=s.receivedInvitations||[];
+  const rows=incoming.map(i=>{
+   const name=invitePeer(i.sender).name;
+   return group([linkNode(name,inviteProfile(i.sender)),text(i.note||'No note'),axButton('Accept invitation from '+name,'accept-invite',i.id)]);
+  });
+  const [empty,suggestions]=primary.children[2].children;
+  if(!rows.length)rows.push(empty);
+  else axReplace(primary.children[1],{'Focused 0':'Focused '+rows.length});
+  primary.children[2].children=[...rows,suggestions].concat(s.people.map(p=>group([linkNode(p.name,'/in/'+p.id+'/'),group([text(p.role)]),{role:'AXButton',title:p.connection==='none'?'Invite '+p.name+' to connect':p.connection==='pending'?'Pending':'Message',action:p.connection==='none'?'connect':p.connection==='pending'?'pending':'message',id:p.id}])));
  }
  if(kind==='tracker'||kind==='applied')document.body.classList.add('ax-tracker');
  app.replaceChildren(...renderAX(scene,{profile:s.profile,bind:(el,n,name,path)=>{
@@ -397,15 +416,21 @@ function personNative(id){
  paintNative(scene,(el,n,name)=>{if(name.startsWith('Invite '+p.name)){el.dataset.action='connect';el.dataset.id=p.id;}if(name.startsWith('Pending,')||name==='Message'){el.dataset.action=p.connection==='pending'?'pending':'message';el.dataset.id=p.id;}if(name==='More'){el.dataset.action='person-more';el.dataset.id=p.id;}if(name===company(p.company)?.name){el.dataset.action='company-view';el.dataset.id=p.company;}});return true;
 }
 function inviteNative(id,note=false){
+ if(s.actor){
+  const name=s.messagingUser.name;
+  dialog('Invite '+name+' to connect',note?area('Invitation note','invitation-note','',s.noteLength):'',
+   note?btn('Send','send-note',id):btn('Add a note','add-note',id)+btn('Send without a note','send-plain',id));
+  return;
+ }
  invitationPerson=id;nativeOverlay=note?'invite-note':'invite';const scene=structuredClone(axTemplates[nativeOverlay]);
- axReplace(scene,{'Aleksei':person(id).name.split(' ')[0]});
+ axReplace(scene,{'Aleksei':invitePeer(id).name.split(' ')[0]});
  axWalk(scene,n=>{if(n.role==='AXTextArea'){n.field='invitation-note';n.value='';}if(n.role==='AXStaticText'&&String(n.value).includes('personalized invitation'))n.value=`${s.limits.notes} personalized invitations remaining`;});
  paintNative(scene,(el,n,name)=>{const a={'Dismiss':'native-close','Cancel':'native-close','Add a note':'add-note','Send without a note':'send-plain','Send':'send-note'}[name];if(a){el.dataset.action=a;el.dataset.id=id;}if(n.role==='AXTextArea')el.maxLength=s.limits.noteLength;});
 }
 function sentNative(){
  const pending=s.invitations.filter(i=>i.status==='pending');if(!pending.length)return normalAX('sent');
  const scene=structuredClone(axTemplates['sent-populated']),rows=axAt(scene,'0.5.0.0.2'),sample=rows.children.slice(0,6);
- rows.children=pending.flatMap(inv=>{const row=structuredClone(sample),p=person(inv.person),container=axGroup(row);axReplace(container,{'Sent today':'Sent '+eventDayLabel(inv.at),'Aleksei Pupyshev':p.name,'#agentic orchestration | Entrepreneur, Investor, Deep Learning Engineer, Researcher, ex-Quant, ex-Neuroscientist':p.role,'Hi Aleksei, I’m testing the Utana LinkedIn workflow from this account. Let’s connect.':inv.note});row[0].href='/in/'+p.id+'/';row[4].action='withdraw';row[4].id=p.id;return row;});
+ rows.children=pending.flatMap(inv=>{const row=structuredClone(sample),p=invitePeer(inv.person),container=axGroup(row);axReplace(container,{'Sent today':'Sent '+eventDayLabel(inv.at),'Aleksei Pupyshev':p.name,'#agentic orchestration | Entrepreneur, Investor, Deep Learning Engineer, Researcher, ex-Quant, ex-Neuroscientist':p.role||p.industry,'Hi Aleksei, I’m testing the Utana LinkedIn workflow from this account. Let’s connect.':inv.note});row[0].href=inviteProfile(p.id);row[4].action='withdraw';row[4].id=p.id;return row;});
  axReplace(scene,{'People 2':'People '+pending.length});paintNative(scene,(el,n,name)=>{if(name==='Sent')el.href='/mynetwork/invitation-manager/sent/';if(name==='Received')el.href='/mynetwork/invitation-manager/';});
 }
 
@@ -1000,6 +1025,7 @@ function companyContentNative(id,tab,showConversation=false){
  const c=company(id),scene=structuredClone(axTemplates[tab==='home'?'suite-company-home':'suite-company-posts']);
  const mutual=s.people.find(p=>p.connection==='connected'&&p.company===id);const header=axAt(scene,'0.5.0.0.0.0');header.children=structuredClone(axAt(axTemplates[c.following?'company':'company-unfollowed'],'0.5.0.0.0.0').children);if(mutual){const row=structuredClone(axAt(axTemplates['suite-company-home'],'0.5.0.0.0.0.9'));axReplace(row,{'Aleksei':mutual.name.split(' ')[0]});header.children.splice(c.following?9:8,0,row);}
  axReplace(scene,{'Utana Agentic Technologies LLC':c.name});const offset=c.following?1:0;axSet(scene,'0.5.0.0.0.0.'+(3+offset),c.tagline||c.about);axSet(scene,'0.5.0.0.0.0.'+(4+offset),c.industry);axSet(scene,'0.5.0.0.0.0.'+(5+offset),c.location);
+ if(s.simulationId && tab==='home')header.children.push(c.connection==='pending'?axText('Pending'):c.connection==='connected'?axText('Connected'):axButton('Invite '+c.name+' to connect','connect',c.id));
  if(showConversation){
   const group=(...children)=>axGroup(children);
   const title={role:'AXHeading',title:c.name,children:[{role:'AXLink',title:c.name,href:'/messaging/?recipient='+id,children:[axText(c.name)]}]};
@@ -1272,11 +1298,19 @@ function npcProfile(entity,org,tab,activity){
  if(!entity)return npcSection('Profile unavailable','<p>This profile is unavailable in this simulation.</p>');
  const own=entity.id===s.actor.id && org===(s.actor.kind==='company'), base='/company/'+encodeURIComponent(entity.id)+'/';
  const img=entity.images,employer=!org&&company(entity.company);
+ let actions='';
+ if(own){
+  actions='<div class="row">'+btn('Edit profile','npc-profile-edit')+btn('Create a post','compose','','primary')+'</div>';
+ }else if(entity.id===s.messagingUser.slug){
+  const connection=s.messagingUser.connection;
+  actions=connection==='none'?btn('Connect','connect','me','primary','Invite '+entity.name+' to connect'):
+   npcText(connection==='pending'?'Pending':'Connected');
+ }
  const header='<section class="card npc-profile">'+(img?.cover?'<img class="npc-cover" alt="" src="'+esc(img.cover.data)+'">':'')+
   (img?.avatar?'<img class="npc-avatar" alt="" src="'+esc(img.avatar.data)+'">':'')+'<h1>'+esc(entity.name)+'</h1>'+
   npcText(org?entity.tagline||entity.industry:entity.role)+(employer?link(employer.name,npcPath(employer.id,true)):'')+
   npcText(org?entity.location:[entity.city,entity.country].filter(Boolean).join(', '))+
-  (own?'<div class="row">'+btn('Edit profile','npc-profile-edit')+btn('Create a post','compose','','primary')+'</div>':'')+'</section>';
+  actions+'</section>';
  if(org){
   const tabs=['Home','About','Posts','Jobs','People'];
   const menu='<div class="card row">'+tabs.map(t=>link(t,base+t.toLowerCase()+'/')).join('')+'</div>';
@@ -1306,7 +1340,9 @@ function renderSimulant(parts){
  const npcSwitch=document.getElementById('portal-account');
  document.body.className='npc-feed';delete document.body.dataset.nativeView;
  let content,title;
- if(parts[0]==='in'||parts[0]==='company'){
+ if(parts[0]==='mynetwork' && parts[1]==='invitation-manager'){
+  title='Manage invitations';content=invitationsPage(parts[2]==='sent');
+ }else if(parts[0]==='in'||parts[0]==='company'){
   const org=parts[0]==='company',entity=org?company(parts[1]):person(parts[1]);
   title=entity?.name||'Profile';
   content=npcProfile(entity,org,parts[2]==='recent-activity'?parts[3]||'all':parts[2],parts[2]==='recent-activity');
@@ -1320,9 +1356,9 @@ function renderSimulant(parts){
    (s.posts.length>npcFeedLimit?btn('Show more posts','npc-more'):'');
  }
  document.title=title+' · SimKedin';
- app.innerHTML='<header><nav>'+link('SimKedin',s.feedPath)+link('Feed',s.feedPath)+link('Messaging','/messaging/')+btn('Me','me','','quiet')+'</nav></header>'+
+ app.innerHTML='<header><nav>'+link('SimKedin',s.feedPath)+link('Feed',s.feedPath)+link('Messaging','/messaging/')+link('Invitations','/mynetwork/invitation-manager/')+btn('Me','me','','quiet')+'</nav></header>'+
   '<main><aside><section class="card"><strong>'+link(s.actor.name,myPage(),'View '+s.actor.name+'’s profile')+'</strong>'+npcText(s.profile.headline)+
-  link(s.actor.kind==='company'?'Company posts':'My activity',myPage(true))+'</section></aside><div>'+content+'</div></main>';
+  link(s.actor.kind==='company'?'Company posts':'My activity',myPage(true))+' · '+link(s.messagingUser.name,inviteProfile('me'))+'</section></aside><div>'+content+'</div></main>';
  document.querySelector('header nav').append(npcSwitch);
 }
 function npcComposer(){
@@ -1506,6 +1542,7 @@ async function handle(name,id){
  case 'pending':dialog('Invitation pending','<p>Your invitation is awaiting a response.</p>',btn('Close','close'));break;
  case 'message':go('/messaging/?recipient='+encodeURIComponent(id));break;
  case 'person-more':dialog('More',btn('Connect','connect',id));break;
+ case 'accept-invite':await action('accept-invite',{id});render();toast('Invitation accepted.');break;
  case 'withdraw':await action('withdraw',{person:id});render();toast('Invitation withdrawn.');break;
  case 'follow':await action('follow',{company:id});render();break;
  case 'like':{const p=s.posts.find(p=>p.id===id);await action('react',{post:id,reaction:p.reaction?null:'Like'});render();break;}

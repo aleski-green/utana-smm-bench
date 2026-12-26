@@ -404,7 +404,73 @@ def employerWebsite (fromJob : Bool) : Journey Unit := do
     assertRoute "/sites/c6/"
     see "Atlas Freight"
 
+structure TestNPC where
+  id : String
+  name : String
+
+def aliName := "Muhammad (Abd al-Rahman) Ali"
+def received := "/mynetwork/invitation-manager/"
+
+def selectNPC (npc : TestNPC) : Journey Unit := asParticipant .simulant do
+  visit "/simulant/npcs"
+  activate (← locate npc.name fun n =>
+    field n "role" == "AXButton" && (field n "title").startsWith npc.name)
+  see "Switch NPC"
+
+def otherSide : Participant → Participant
+  | .user => .simulant
+  | .simulant => .user
+
+def directMessage (sender : Participant) (npc : TestNPC) (body : String) : Journey Unit := do
+  selectNPC npc
+  let (peer, recipientName, senderName) :=
+    if sender == .user then (npc.id,npc.name,aliName) else ("me",aliName,npc.name)
+  asParticipant sender do
+    visit ("/messaging/?recipient=" ++ peer)
+    fill "AXTextArea" ("Message to " ++ recipientName) body
+    press "Send"
+    see body
+  asParticipant (otherSide sender) do
+    revisit "/messaging/"
+    see (senderName ++ ": " ++ body)
+    see (senderName ++ " sent a message")
+    see body
+
+def contactRequest (sender : Participant) (npc : TestNPC) (note : Option String) : Journey Unit := do
+  selectNPC npc
+  let npcProfile := if npc.id.startsWith "c" then "/company/" ++ npc.id ++ "/home/" else "/in/" ++ npc.id ++ "/"
+  let (route,recipientName,senderName) :=
+    if sender == .user then (npcProfile,npc.name,aliName) else (profile,aliName,npc.name)
+  asParticipant sender do
+    visit route
+    press ("Invite " ++ recipientName ++ " to connect")
+    match note with
+    | some body =>
+      if sender == .user then pressAnchor .note else press "Add a note"
+      fill "AXTextArea" "" body
+      press "Send"
+    | none => press "Send without a note"
+    visit (received ++ "sent/")
+    see recipientName
+    see (if sender == .user then "Withdraw invitation sent to " ++ recipientName else "Withdraw")
+    if let some body := note then see body
+  asParticipant (otherSide sender) do
+    revisit received
+    see (note.getD "No note")
+    press ("Accept invitation from " ++ senderName)
+    reload
+    absent ("Accept invitation from " ++ senderName)
+  asParticipant sender do
+    revisit (received ++ "sent/")
+    see "No sent invitations"
+
 def main : IO Unit := runSuite [
+  ("participants/message/user-to-simulant", directMessage .user ⟨"p1","Sara Malik"⟩ "Sara, can we review the Fujairah route?"),
+  ("participants/message/simulant-to-user", directMessage .simulant ⟨"c1","Gulf Route Logistics"⟩ "Ali, the revised freight schedule is ready."),
+  ("participants/invite/user-to-simulant/with-note", contactRequest .user ⟨"p4","Daniel Reed"⟩ (some "Daniel, let’s compare dispatch plans.")),
+  ("participants/invite/user-to-simulant/without-note", contactRequest .user ⟨"c2","Harbor Freight UAE"⟩ none),
+  ("participants/invite/simulant-to-user/with-note", contactRequest .simulant ⟨"c3","Desert Distribution"⟩ (some "Ali, let’s discuss the Oman route.")),
+  ("participants/invite/simulant-to-user/without-note", contactRequest .simulant ⟨"p2","Omar Hassan"⟩ none),
   ("1/jobs/bookmark", bookmark),
   ("24/02/1/jobs/apply", applyFor .standard), ("1/jobs/screening", applyFor .screening),
   ("2/publish/now", publish ⟨"Reliable handovers start with a named owner.",imageName⟩ .now),

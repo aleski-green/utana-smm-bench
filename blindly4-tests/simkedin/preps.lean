@@ -356,23 +356,41 @@ def verifyCommentImage (body : String) : Journey Unit := do
   let expected ← shell "base64" #["-i",((← read).dir / imageName).toString]
   require ((← storedComments).any fun c => field c "text" == body && field (c.getObjValD "image") "data" == "data:image/svg+xml;base64," ++ expected.trimAscii.toString) "Wrong comment attachment"
 
-def runSuite (cases : List Test) : IO Unit := IO.FS.withTempDir fun scratch => do
+inductive Participant | user | simulant deriving DecidableEq
+
+/-- Two loopback hostnames share a world and keep separate browser session cookies. -/
+def asParticipant (who : Participant) (journey : Journey Unit) : Journey Unit := do
+  let s ← read
+  let base := if who == .simulant then s.base.replace "127.0.0.1" "localhost" else s.base
+  journey.run {s with base}
+
+def testPassword := "blindly4-local-portal"
+
+def loginParticipant (who : Participant) : Journey Unit := asParticipant who do
+  visit "/login?simulation=default"
+  fill "AXTextField" "Username" (if who == .user then "user" else "simulant")
+  key "tab"
+  discard <| ax "paste" #["--text",testPassword]
+  press "Sign in"
+  if who == .simulant then see "Choose an NPC" else assertRoute (profile ++ "feed/")
+
+def runSelected (selected : List Test) (portal : Bool) : IO Unit := IO.FS.withTempDir fun scratch => do
   let dir ← IO.FS.realPath scratch
   let bin := (← IO.getEnv "BLINDLY4_BIN").getD "../blindly4/.build/release/blindly4"
   let root := (← IO.getEnv "SIMKEDIN_DIR").getD "../../simapp/SimKedin"
   let chrome := (← IO.getEnv "CHROME_BIN").getD "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-  let filter := (← IO.getEnv "CASE").getD ""
-  let selected := cases.filter fun c => (filter.splitOn ",").any fun part => c.1.contains part
-  require (!selected.isEmpty) s!"No case matched {filter}"
   IO.FS.writeFile (dir / imageName) "<svg xmlns='http://www.w3.org/2000/svg' width='120' height='60'><rect width='120' height='60' fill='teal'/></svg>"
   setClock dir 1925035200  -- 2031-01-01 12:00 UTC
-  let server ← IO.Process.spawn {cmd := "node", args := #["server.js"], cwd := some root, stdout := .piped, env := #[("PORT",some "0"),("SIMKEDIN_DATA_DIR",some dir.toString),("SIMKEDIN_CLOCK_FILE",some (dir / "timeMachine.toml").toString),("SIMKEDIN_SEED",some "g1")]}
+  let portalEnv := #[("SIMKEDIN_PORTAL",some (if portal then "1" else "0")),
+    ("SIMKEDIN_ADMIN_PASSWORD",some testPassword),("SIMKEDIN_USER_PASSWORD",some testPassword),
+    ("SIMKEDIN_SIMULANT_PASSWORD",some testPassword)]
+  let server ← IO.Process.spawn {cmd := "node", args := #["server.js"], cwd := some root, stdout := .piped, env := portalEnv ++ #[("PORT",some "0"),("SIMKEDIN_DATA_DIR",some dir.toString),("SIMKEDIN_CLOCK_FILE",some (dir / "timeMachine.toml").toString),("SIMKEDIN_SEED",some "g1")]}
   try
     let banner ← server.stdout.getLine
     let addr := ((banner.splitOn "http://localhost:").getLast!).splitOn "/" |>.head!
     require (addr.toNat?.isSome) s!"Invalid server startup: {banner}"
     let base := "http://127.0.0.1:" ++ addr
-    discard <| shell "curl" #["-fsS",base ++ "/api/profile.pdf","-o",(dir/"Resume.pdf").toString]
+    unless portal do discard <| shell "curl" #["-fsS",base ++ "/api/profile.pdf","-o",(dir/"Resume.pdf").toString]
     let userData := dir / "chrome"
     IO.FS.createDirAll (userData/"Default")
     let prefs := Json.mkObj [("download",Json.mkObj [("default_directory",toJson dir.toString),("prompt_for_download",toJson false)])]
@@ -388,6 +406,9 @@ def runSuite (cases : List Test) : IO Unit := IO.FS.withTempDir fun scratch => d
         IO.sleep 250
       discard <| (ax "activate").run s
       IO.sleep 400
+      if portal then
+        (loginParticipant .user).run s
+        (loginParticipant .simulant).run s
       let mut failures := 0
       for (title, program) in selected do
         try
@@ -411,5 +432,13 @@ def runSuite (cases : List Test) : IO Unit := IO.FS.withTempDir fun scratch => d
   finally
     server.kill
     discard <| server.wait
+
+def runSuite (cases : List Test) : IO Unit := do
+  let filter := (← IO.getEnv "CASE").getD ""
+  let selected := cases.filter fun c => (filter.splitOn ",").any fun part => c.1.contains part
+  require (!selected.isEmpty) s!"No case matched {filter}"
+  for portal in [false,true] do
+    let group := selected.filter fun c => c.1.startsWith "participants/" == portal
+    unless group.isEmpty do runSelected group portal
 
 end Sim

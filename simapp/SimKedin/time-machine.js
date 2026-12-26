@@ -65,7 +65,7 @@ function pruneDatedRecords(world,target){
   if(world.hiddenPosts)world.hiddenPosts=world.hiddenPosts.filter(id=>posts.has(id));
   if(world.savedJobs)world.savedJobs=world.savedJobs.filter(id=>jobs.has(id));
   for(const key of ['applications','applicationDrafts'])if(world[key])world[key]=world[key].filter(x=>jobs.has(x.job));
-  for(const person of world.people)if(person.connection==='pending'&&!world.invitations.some(i=>i.person===person.id && i.status==='pending'))person.connection='none';
+  for(const person of [...world.people,...world.companies])if(person.connection==='pending'&&!world.invitations.some(i=>i.person===person.id && i.status==='pending'))person.connection='none';
 }
 function jump(world,now,target){
   const meta=world._time??={};

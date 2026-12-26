@@ -316,7 +316,7 @@ async function createPortal({dataDir, serialize, readState, save, getState, seed
             await save(updated,worldFile(session.simulation));
           }});
         });
-      } else if ((post && url==='/api/action') || (get && (['/api/state','/api/messages','/messaging','/app.js','/style.css'].includes(url) || /^\/(feed|assets|in|company|messaging|p)\//.test(url)))) {
+      } else if ((post && url==='/api/action') || (get && (['/api/state','/api/messages','/messaging','/app.js','/style.css','/mynetwork/invitation-manager/','/mynetwork/invitation-manager/sent/'].includes(url) || /^\/(feed|assets|in|company|messaging|p)\//.test(url)))) {
         req.npcSession=session;
         return false;
       } else reject(403,'This page is unavailable to simulants.');
