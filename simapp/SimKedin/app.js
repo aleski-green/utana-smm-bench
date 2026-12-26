@@ -1002,7 +1002,7 @@ function searchNative(kind){
  paintNative(scene,(el,n,name,path)=>{if(kind==='people')bindPeopleFilters(el,n,name,path);if(kind==='people'&&n.role==='AXCheckBox'&&/Filter by [123]/.test(name)){const degree=name.split(' ')[2],params=new URLSearchParams(location.search);el.checked=filterValues(params,'degree').includes(degree);el.addEventListener('change',()=>{toggleFilter(params,'degree',degree,el.checked);applyFilterURL(params,'/search/results/people/');});}if(kind==='companies'&&path.match(/^0\.5\.1\.0\.0\.\d+\.0\.0$/)){const id=company(el.textContent)?.id||s.companies.find(c=>c.name===el.textContent)?.id||el.textContent;addDecoration(el,visualImage('company:'+id,'logo'),48);}});
 }
 let companyThreadToolbar=null;
-window.addEventListener('scroll',()=>{
+function updateCompanyToolbar(){
  const match=location.pathname.match(/^\/company\/([^/]+)\/posts\/?$/);
  if(!match||companyMenuPost)return;
  const id=match[1],header=document.querySelector('[aria-label="Primary content"]');
@@ -1023,7 +1023,7 @@ window.addEventListener('scroll',()=>{
    main.prepend(el);
   }
  }
-},{passive:true});
+}
 function companyContentNative(id,tab,showConversation=false){
  const c=company(id),scene=structuredClone(axTemplates[tab==='home'?'suite-company-home':'suite-company-posts']);
  const mutual=s.people.find(p=>p.connection==='connected'&&p.company===id);const header=axAt(scene,'0.5.0.0.0.0');header.children=structuredClone(axAt(axTemplates[c.following?'company':'company-unfollowed'],'0.5.0.0.0.0').children);if(mutual){const row=structuredClone(axAt(axTemplates['suite-company-home'],'0.5.0.0.0.0.9'));axReplace(row,{'Aleksei':mutual.name.split(' ')[0]});header.children.splice(c.following?9:8,0,row);}
@@ -1594,30 +1594,6 @@ async function handle(name,id){
  case 'repost-send':await action('repost',{post:id,text:document.querySelector('#repost-text').value});close();toast('Reposted.');break;
  }
 }
-document.addEventListener('click',async e=>{const el=e.target.closest('[data-action],a');if(!el)return;if(el.dataset.action){e.preventDefault();
- const submitting=['send-direct','send-company-followup','deliver-company','deliver-post','comment-send','reply-send'].includes(el.dataset.action);
- if(submitting && el.disabled)return;
- if(submitting)el.disabled=true;
- handle(el.dataset.action,el.dataset.id).catch(fail).finally(()=>{if(submitting && el.isConnected)el.disabled=false;});
-}else if(el.tagName==='A'&&el.getAttribute('href').startsWith('/')){e.preventDefault();if(modal.open)close();try{await load();go(el.getAttribute('href'));}catch(e){fail(e);}}});
-document.addEventListener('input',e=>{if(/^(comment-|reply-)/.test(e.target.id)){commentDrafts.set(e.target.id,e.target.value);const composer=e.target.closest('[data-composer-field]');if(composer&&!e.target.id.startsWith('reply-'))composer.setAttribute('role',e.target.value.trim()?'none':'group');const controls=document.querySelector('[data-submit-for="'+CSS.escape(e.target.id)+'"]');if(controls)controls.hidden=!e.target.value.trim()&&!e.target.id.startsWith('reply-')&&!commentImages.has(e.target.id);}});
-document.addEventListener('input',e=>{if(e.target.id==='company-message'){const count=document.querySelector('[data-message-count]');if(count)count.textContent=e.target.value.length+'/750';}if(e.target.id==='post-text'||/^(comment-|reply-)/.test(e.target.id))updateMentionChoices(e.target);});
-document.addEventListener('keydown',e=>{
- const box=document.getElementById('mention-choices');
- if(!box)return;
- if(e.key==='ArrowDown'||e.key==='ArrowUp'){
-  e.preventDefault();
-  const options=Array.from(box.querySelectorAll('button')),i=options.indexOf(document.activeElement);
-  options[(i+(e.key==='ArrowDown'?1:-1)+options.length)%options.length].focus();
- }
-});
-document.addEventListener('submit',e=>{e.preventDefault();const f=e.target,fd=new FormData(f);if(f.id==='search')go('/search/results/all/?keywords='+encodeURIComponent(fd.get('q')));if(f.id==='job-search')go('/jobs/?'+new URLSearchParams([...fd.entries()]));if(f.id==='people-search')go('/search/results/people/?'+new URLSearchParams({q:fd.get('people-q'),city:fd.get('city')}));});
-document.addEventListener('change',e=>{
- if(e.target.id==='message-contact' && e.target.value)go('/messaging/?recipient='+encodeURIComponent(e.target.value));
-});
-document.addEventListener('change',async e=>{if(e.target.dataset.stage){await load();go('/jobs-tracker/?stage='+e.target.dataset.stage);return;}if(!['image-file','resume-file'].includes(e.target.id))return;try{const file=e.target.files[0];if(!file)return;if(file.size>(e.target.id==='resume-file'?2_000_000:5_000_000))throw Error(e.target.id==='resume-file'?'Choose a résumé smaller than 2 MB':'Choose a file smaller than 5 MB');if(e.target.id==='image-file'&&!file.type.startsWith('image/'))throw Error('Choose an image');const data=await readFileData(file);const asset={name:file.name,type:file.type,size:file.size,data};if(e.target.id==='image-file'){if(s.actor)capturePost();postDraft.image=asset;if(s.actor)npcComposer();else mediaNative(false);}else{jobDraft.resume=asset;showApply();}}catch(e){fail(e);}});
-document.addEventListener('keydown',e=>{if(e.key!=='Escape'||modal.open)return;if(document.getElementById('mention-choices')){document.getElementById('mention-choices').remove();return;}if(memberMenuPost){memberMenuPost=null;render();return;}if(optionsTarget){const key=optionsTarget;optionsTarget=null;render();document.querySelector('[data-action=comment-options][data-id="'+CSS.escape(key)+'"]')?.focus({preventScroll:true});}else if(ownMenuPost||companyMenuPost){ownMenuPost=null;companyMenuPost=null;render();}else if(repostOpen){repostOpen=false;render();}else if(nativeOverlay?.startsWith('apply-'))handle('native-apply-dismiss').catch(fail);else if(nativeOverlay){nativeOverlay=null;render();}});
-modal.addEventListener('cancel',e=>{e.preventDefault();handle('dismiss').catch(fail);});window.addEventListener('popstate',()=>{searchTransition=Boolean(history.state?.searchTransition);if(modal.open)close();render();});
 let checkingInbox=false;
 async function refreshInbox(){
  if(checkingInbox || !s || !/^\/messaging\/?$/.test(location.pathname))return;
@@ -1644,6 +1620,44 @@ async function refreshInbox(){
   if(focus)document.getElementById(focus)?.focus({preventScroll:true});
  }catch{}finally{checkingInbox=false;}
 }
-setInterval(refreshInbox,3500);
-window.addEventListener('focus',refreshInbox);
-try{await load();if(!s.actor)axTemplates=await loadAXTemplates();render();}catch(e){app.innerHTML='<main><section class="card full"><h1>Unable to load</h1><p>'+esc(e.message)+'</p></section></main>';}
+
+// The server-rendered profile form and the feed share this browser entry point.
+if (app) {
+  document.addEventListener('click',async e=>{const el=e.target.closest('[data-action],a');if(!el)return;if(el.dataset.action){e.preventDefault();
+   const submitting=['send-direct','send-company-followup','deliver-company','deliver-post','comment-send','reply-send'].includes(el.dataset.action);
+   if(submitting && el.disabled)return;
+   if(submitting)el.disabled=true;
+   handle(el.dataset.action,el.dataset.id).catch(fail).finally(()=>{if(submitting && el.isConnected)el.disabled=false;});
+  }else if(el.tagName==='A'&&el.getAttribute('href').startsWith('/')){e.preventDefault();if(modal.open)close();try{await load();go(el.getAttribute('href'));}catch(e){fail(e);}}});
+  document.addEventListener('input',e=>{if(/^(comment-|reply-)/.test(e.target.id)){commentDrafts.set(e.target.id,e.target.value);const composer=e.target.closest('[data-composer-field]');if(composer&&!e.target.id.startsWith('reply-'))composer.setAttribute('role',e.target.value.trim()?'none':'group');const controls=document.querySelector('[data-submit-for="'+CSS.escape(e.target.id)+'"]');if(controls)controls.hidden=!e.target.value.trim()&&!e.target.id.startsWith('reply-')&&!commentImages.has(e.target.id);}});
+  document.addEventListener('input',e=>{if(e.target.id==='company-message'){const count=document.querySelector('[data-message-count]');if(count)count.textContent=e.target.value.length+'/750';}if(e.target.id==='post-text'||/^(comment-|reply-)/.test(e.target.id))updateMentionChoices(e.target);});
+  document.addEventListener('keydown',e=>{
+   const box=document.getElementById('mention-choices');
+   if(!box)return;
+   if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+    e.preventDefault();
+    const options=Array.from(box.querySelectorAll('button')),i=options.indexOf(document.activeElement);
+    options[(i+(e.key==='ArrowDown'?1:-1)+options.length)%options.length].focus();
+   }
+  });
+  document.addEventListener('submit',e=>{e.preventDefault();const f=e.target,fd=new FormData(f);if(f.id==='search')go('/search/results/all/?keywords='+encodeURIComponent(fd.get('q')));if(f.id==='job-search')go('/jobs/?'+new URLSearchParams([...fd.entries()]));if(f.id==='people-search')go('/search/results/people/?'+new URLSearchParams({q:fd.get('people-q'),city:fd.get('city')}));});
+  document.addEventListener('change',e=>{
+   if(e.target.id==='message-contact' && e.target.value)go('/messaging/?recipient='+encodeURIComponent(e.target.value));
+  });
+  document.addEventListener('change',async e=>{if(e.target.dataset.stage){await load();go('/jobs-tracker/?stage='+e.target.dataset.stage);return;}if(!['image-file','resume-file'].includes(e.target.id))return;try{const file=e.target.files[0];if(!file)return;if(file.size>(e.target.id==='resume-file'?2_000_000:5_000_000))throw Error(e.target.id==='resume-file'?'Choose a résumé smaller than 2 MB':'Choose a file smaller than 5 MB');if(e.target.id==='image-file'&&!file.type.startsWith('image/'))throw Error('Choose an image');const data=await readFileData(file);const asset={name:file.name,type:file.type,size:file.size,data};if(e.target.id==='image-file'){if(s.actor)capturePost();postDraft.image=asset;if(s.actor)npcComposer();else mediaNative(false);}else{jobDraft.resume=asset;showApply();}}catch(e){fail(e);}});
+  document.addEventListener('keydown',e=>{if(e.key!=='Escape'||modal.open)return;if(document.getElementById('mention-choices')){document.getElementById('mention-choices').remove();return;}if(memberMenuPost){memberMenuPost=null;render();return;}if(optionsTarget){const key=optionsTarget;optionsTarget=null;render();document.querySelector('[data-action=comment-options][data-id="'+CSS.escape(key)+'"]')?.focus({preventScroll:true});}else if(ownMenuPost||companyMenuPost){ownMenuPost=null;companyMenuPost=null;render();}else if(repostOpen){repostOpen=false;render();}else if(nativeOverlay?.startsWith('apply-'))handle('native-apply-dismiss').catch(fail);else if(nativeOverlay){nativeOverlay=null;render();}});
+  modal.addEventListener('cancel',e=>{e.preventDefault();handle('dismiss').catch(fail);});window.addEventListener('popstate',()=>{searchTransition=Boolean(history.state?.searchTransition);if(modal.open)close();render();});
+  window.addEventListener('scroll',updateCompanyToolbar,{passive:true});
+  setInterval(refreshInbox,3500);
+  window.addEventListener('focus',refreshInbox);
+  try{await load();if(!s.actor)axTemplates=await loadAXTemplates();render();}catch(e){app.innerHTML='<main><section class="card full"><h1>Unable to load</h1><p>'+esc(e.message)+'</p></section></main>';}
+} else if (document.querySelector('.profile-fields')) {
+  document.getElementById('add-position')?.addEventListener('click',()=>{
+    const list=document.getElementById('experience');
+    list.append(document.getElementById('position').content.cloneNode(true));
+    list.lastElementChild.querySelector('input').focus();
+  });
+  document.querySelector('.profile-fields').addEventListener('click',event=>{
+    if(event.target.matches('[data-remove]'))event.target.closest('fieldset').remove();
+  });
+}

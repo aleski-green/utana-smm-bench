@@ -1,6 +1,6 @@
 const http = require('node:http');
-const {participantFeedPath}=require('./portal');
-const {trackChanges}=require('./time-machine');
+const {randomUUID, randomBytes, timingSafeEqual, createHash} = require('node:crypto');
+const {isDeepStrictEqual:equal} = require('node:util');
 const {mkdir, readFile, rename, writeFile} = require('node:fs/promises');
 const {homedir} = require('node:os');
 const path = require('node:path');
@@ -41,7 +41,7 @@ async function save(state, file = stateFile) {
 
 const socialFixturesVersion = 3;
 function ensureSocialFixtures(world) {
-  if (!world.searchVerticals) world.searchVerticals = require('./data/g1.json').searchVerticals;
+  if (!world.searchVerticals) world.searchVerticals = require('../data/g1.json').searchVerticals;
   if ((world.socialFixturesVersion || 0) < 2) {
     const shared=world.posts.find(post=>post.id==='post2');
     if(shared && !shared.layout)shared.layout='shared';
@@ -52,7 +52,7 @@ function ensureSocialFixtures(world) {
   }
   if ((world.socialFixturesVersion || 0) < 3) {
     const existing = new Set(world.posts.map(post => post.id));
-    const additions = require('./data/member-posts.json').filter(post => !existing.has(post.id));
+    const additions = require('../data/member-posts.json').filter(post => !existing.has(post.id));
     // Keep the leading feed fixtures in place and surface a few new threads on the first page.
     world.posts.splice(8, 0, ...additions.slice(0, 4));
     world.posts.push(...additions.slice(4));
@@ -85,7 +85,7 @@ async function loadOrCreateState() {
   const legacy = await readState(path.join(dataDir, 'run.json'));
   const seed = legacy?.world?.genesis || process.env.SIMKEDIN_SEED || 'g1';
   if (!['g1', 'g2', 'g3', 'g4'].includes(seed)) throw Error('Unknown mock dataset: ' + seed);
-  const defaults = await readState(path.join(root, 'data', seed + '.json'));
+  const defaults = await readState(path.join(root, '..', 'data', seed + '.json'));
   const world = legacy?.world || defaults;
   if (legacy?.world) {
     world.applicationDrafts ??= [];
@@ -137,14 +137,16 @@ const types = {
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json'
 };
-const assets = require('./data/assets.json');
+const assets = require('../data/assets.json');
 
 function publicFile(pathname) {
-  if (pathname === '/app.js' || pathname === '/style.css' || pathname === '/data/views.json') return pathname.slice(1);
+  if (pathname === '/data/views.json') return '../data/views.json';
+  if (pathname === '/app.js' || pathname === '/style.css') return pathname.slice(1);
   if (pathname === '/' || pathname === '/index.html'
     || /^\/(?:feed|in|company|search|jobs|jobs-tracker|my-items|mynetwork|notifications|messaging|sites)(?:\/|$)/.test(pathname)) return 'index.html';
 }
 
+// HTTP requests and serialized world updates.
 let writes = Promise.resolve();
 function serialize(operation) {
   const result = writes.then(operation);
@@ -250,22 +252,20 @@ const server = http.createServer(async (request, response) => {
   }
 });
 
+async function seedWorld(key, clock) {
+  const world = await readState(path.join(root, '..', 'data', key + '.json'));
+  ensureSocialFixtures(world);
+  initializeInbox(world, clock);
+  return world;
+}
+
 async function start() {
   if (process.env.RAILWAY_ENVIRONMENT_ID && !process.env.RAILWAY_VOLUME_MOUNT_PATH) {
     throw Error('Attach a persistent Railway volume before starting SimKedin.');
   }
   state = await loadOrCreateState();
   if (process.env.SIMKEDIN_PORTAL === '1' || process.env.RAILWAY_ENVIRONMENT_ID) {
-    const {createPortal} = require('./portal');
-    portal = await createPortal({
-      dataDir, serialize, readState, save, readClock, initializeInbox, getState: () => state,
-      seed: async (key,clock) => {
-        const world = await readState(path.join(root, 'data', key + '.json'));
-        ensureSocialFixtures(world);
-        initializeInbox(world,clock);
-        return world;
-      }
-    });
+    portal = await createPortal();
   } else if (initializeInbox(state, await readClock())) {
     await save(state);
   }
@@ -275,11 +275,7 @@ async function start() {
   });
 }
 
-start().catch(error => {
-  console.error(error.message);
-  process.exitCode = 1;
-});
-
+// Participant views and simulation actions.
 const clone = value => structuredClone(value);
 const demand = (ok,message) => { if(!ok) throw Error(message); };
 const findPost = (state,id,now) => state.posts.find(post => post.id===id)
@@ -532,3 +528,566 @@ function profilePDF(p){
  const objects=['<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Kids [3 0 R] /Count 1 >>','<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>','<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',`<< /Length ${Buffer.byteLength(content)} >>\nstream\n${content}\nendstream`];
  let pdf='%PDF-1.4\n',offsets=[0];for(let i=0;i<objects.length;i++){offsets.push(Buffer.byteLength(pdf));pdf+=`${i+1} 0 obj\n${objects[i]}\nendobj\n`;}const xref=Buffer.byteLength(pdf);pdf+='xref\n0 6\n0000000000 65535 f \n'+offsets.slice(1).map(n=>String(n).padStart(10,'0')+' 00000 n \n').join('')+`trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;return Buffer.from(pdf);
 }
+
+// Simulation clock and rewind history.
+const localFormat=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Dubai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+const localTime=date=>localFormat.format(date).replace(' ','T');
+function parseLocalTime(value){
+  if(!/^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d)?$/.test(value))throw Error('Enter a valid Dubai date and time.');
+  const full=value.length===16?value+':00':value;
+  const time=new Date(full+'+04:00');
+  if(!Number.isFinite(time.getTime())||localTime(time)!==full)throw Error('Invalid Dubai date or time.');
+  return time.getTime();
+}
+// Store undo operations for changed fields. A new feed post needs only one inverse splice.
+function diff(old,next,path,ops){
+  if(equal(old,next))return;
+  if(Array.isArray(old)&&Array.isArray(next)){
+    if(old.length===next.length){old.forEach((v,i)=>diff(v,next[i],[...path,i],ops));return;}
+    let start=0,end=0;
+    while(start<Math.min(old.length,next.length)&&equal(old[start],next[start]))start++;
+    while(end<Math.min(old.length,next.length)-start&&equal(old.at(-1-end),next.at(-1-end)))end++;
+    ops.push({path,splice:[start,next.length-start-end],items:old.slice(start,old.length-end)});return;
+  }
+  if(old && next && typeof old==='object' && typeof next==='object' && !Array.isArray(old)&&!Array.isArray(next)){
+    for(const k of new Set([...Object.keys(old),...Object.keys(next)])){
+      const child=[...path,k];
+      if(!Object.hasOwn(old,k))ops.push({path:child,remove:true});
+      else if(!Object.hasOwn(next,k))ops.push({path:child,value:old[k]});
+      else diff(old[k],next[k],child,ops);
+    }
+    return;
+  }
+  ops.push({path,value:old});
+}
+function trackChanges(before,after,date){
+  const {_time:oldTime,...previous}=before;
+  const {_time,...current}=after;
+  const ops=[];diff(previous,current,[],ops);
+  if(!ops.length)return;
+  const meta=after._time??={};
+  (meta.history??=[]).push({at:date.getTime(),ops});
+  meta.revision=(meta.revision||0)+1;
+}
+function undo(world,ops){
+  for(const op of ops){
+    const parent=op.path.slice(0,-1).reduce((obj,key)=>obj[key],world);
+    const key=op.path.at(-1);
+    if(op.splice)parent[key].splice(...op.splice,...op.items);
+    else if(op.remove)delete parent[key];
+    else Object.defineProperty(parent,key,{value:op.value,writable:true,configurable:true,enumerable:true});
+  }
+}
+function pruneDatedRecords(world,target){
+  const keep=(item,field='at')=>!(Date.parse(item[field])>target);
+  for(const key of ['posts','scheduled','jobs','applications','applicationDrafts','invitations','activity','messages','notifications']){
+    if(!Array.isArray(world[key]))continue;
+    world[key]=world[key].filter(item=>keep(item,key==='jobs'?'postedAt':key==='scheduled'&&item.createdAt?'createdAt':'at'));
+  }
+  const posts=new Set([...world.posts,...world.scheduled].map(p=>p.id));
+  const jobs=new Set(world.jobs.map(j=>j.id));
+  for(const p of [...world.posts,...world.scheduled]){
+    p.comments=(p.comments||[]).filter(c=>keep(c));
+    if(p.memberReactions)p.memberReactions=p.memberReactions.filter(r=>keep(r));
+    for(const c of p.comments)if(c.memberReactions)c.memberReactions=c.memberReactions.filter(r=>keep(r));
+  }
+  for(const key of ['activity','messages'])if(world[key])world[key]=world[key].filter(x=>!x.post||posts.has(x.post));
+  if(world.hiddenPosts)world.hiddenPosts=world.hiddenPosts.filter(id=>posts.has(id));
+  if(world.savedJobs)world.savedJobs=world.savedJobs.filter(id=>jobs.has(id));
+  for(const key of ['applications','applicationDrafts'])if(world[key])world[key]=world[key].filter(x=>jobs.has(x.job));
+  for(const person of [...world.people,...world.companies])if(person.connection==='pending'&&!world.invitations.some(i=>i.person===person.id && i.status==='pending'))person.connection='none';
+}
+function jump(world,now,target){
+  const meta=world._time??={};
+  let reverted=0;
+  if(target<now){
+    const history=meta.history||[];
+    while(history.length && history.at(-1).at>target){undo(world,history.pop().ops);reverted++;}
+    // A second, earlier rewind must start from the original seeded arrays.
+    const {_time,...baseline}=world;
+    const original=structuredClone(baseline);
+    pruneDatedRecords(world,target);
+    const {_time:ignored,...pruned}=world;
+    const ops=[];diff(original,pruned,[],ops);
+    if(ops.length)(meta.history??=[]).push({at:target,ops});
+  }
+  meta.offset=(meta.offset||0)+target-now;
+  meta.epoch=(meta.epoch||0)+1;
+  meta.revision=(meta.revision||0)+1;
+  return reverted;
+}
+function counts(world){
+  const posts=[...world.posts,...world.scheduled],comments=posts.flatMap(p=>p.comments||[]);
+  return {posts:posts.length,comments:comments.length,jobs:world.jobs.length,
+    reactions:[...posts,...comments].reduce((sum,x)=>sum+(x.memberReactions?.length||0)+Number(Boolean(x.reaction||x.liked)),0),
+    applications:world.applications.length,invitations:world.invitations.length,messages:world.messages?.length||0};
+}
+
+// Login, roles, and simulation management.
+const roles = ['admin', 'user', 'simulant'];
+const datasets = ['g1', 'g2', 'g3', 'g4'];
+const ttl = 12 * 60 * 60 * 1000;
+const escape = value => String(value??'').replace(/[&<>"']/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c]));
+const digest = value => createHash('sha256').update(value).digest();
+const hidden = (name, value) => '<input type="hidden" name="'+name+'" value="'+escape(value)+'">';
+const form = (url, fields) => '<form method="post" action="'+url+'">'+fields+'</form>';
+const button = label => '<button>'+escape(label)+'</button>';
+function reject(status, message) { throw Object.assign(new Error(message), {status}); }
+function redirect(res, location) { res.writeHead(303, {Location:location}); res.end(); }
+
+function participantFeedPath(world,identity) {
+  const pathFor=slug=>'/in/'+encodeURIComponent(slug)+'/feed/';
+  if (!identity) return pathFor(world.profile.slug);
+  const records=identity.kind==='company'?world.companies:world.people;
+  const record=records.find(row=>row.id===identity.id);
+  if (!record) reject(409,'Choose an NPC again.');
+  const slugFor=row=>row.slug || [row.name.normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,''),row.id].filter(Boolean).join('-');
+  const slug=slugFor(record);
+  const taken=world.profile.slug===slug || [...world.people,...world.companies].some(row=>row!==record && slugFor(row)===slug);
+  return pathFor(taken?slug+'~'+record.id:slug);
+}
+
+function page(res, title, body, session, status=200, adminTheme=session?.role==='admin') {
+  const nav = session ? '<nav><a href="/account">'+escape(session.role)+'</a>'+form('/logout',button('Sign out'))+'</nav>' : '';
+  res.writeHead(status, {'Content-Type':'text/html; charset=utf-8'});
+  res.end('<!doctype html><html lang="en" class="portal'+(adminTheme?' admin-portal':'')+'"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+escape(title)+' · SimKedin</title><link rel="stylesheet" href="/style.css"></head><body><header><a class="brand" href="/account">SimKedin</a>'+nav+'</header><main><h1>'+escape(title)+'</h1>'+body+'</main></body></html>');
+}
+async function fields(req) {
+  if (req.headers['content-type']?.split(';')[0] !== 'application/x-www-form-urlencoded') reject(415,'Expected a form.');
+  let size=0;
+  const chunks=[];
+  for await (const chunk of req) {
+    size+=chunk.length;
+    if (size>32768) reject(413,'Form is too large.');
+    chunks.push(chunk);
+  }
+  return Object.fromEntries(new URLSearchParams(Buffer.concat(chunks).toString()));
+}
+function nameFrom(value) {
+  const name=(value||'').trim();
+  if (!name || name.length>80) reject(400,'Enter a simulation name of 1–80 characters.');
+  return name;
+}
+async function createPortal() {
+  const passwords = new Map();
+  for (const role of roles) {
+    const password=process.env['SIMKEDIN_'+role.toUpperCase()+'_PASSWORD'];
+    if (!password || password.length<12) throw Error('Set a password of at least 12 characters for '+role);
+    passwords.set(role,digest(password));
+  }
+  const indexFile=path.join(dataDir,'simulations.json');
+  const storage=path.join(dataDir,'simulations');
+  await mkdir(storage,{recursive:true});
+  const worldFile=id => id==='default' ? path.join(dataDir,'state.json') : path.join(storage,id+'.json');
+  let index=await readState(indexFile);
+  if (!index) {
+    index={active:'default',versions:[{id:'default',name:'First simulation',seed:state.genesis||'g1',created:new Date().toISOString()}]};
+    await save(index,indexFile);
+  }
+  const lookup=id=>index.versions.find(v=>v.id===id);
+  if (index.active) {
+    const migrationTime=(await readClock()).getTime();
+    for (const v of index.versions) {
+      v.open=v.id===index.active;
+      if (!v.open) v.pausedAt=migrationTime;
+    }
+    delete index.active;
+    await save(index,indexFile);
+  }
+  async function worldFor(id) {
+    if (!lookup(id)) reject(404,'Simulation unavailable.');
+    const world=await readState(worldFile(id));
+    if (!world) throw Error('Missing simulation data.');
+    return world;
+  }
+  const startupTime=await readClock();
+  for (const version of index.versions) {
+    const world=await worldFor(version.id);
+    if (initializeInbox(world,simulationTime(version.id,startupTime,world))) {
+      await save(world,worldFile(version.id));
+    }
+  }
+  const feedFor=async session=>participantFeedPath(await worldFor(session.simulation),session.identity);
+  const sessions=new Map();
+  const attempts=new Map();
+  const cleanup=setInterval(()=>{
+    for (const [k,s] of sessions) if(s.expires<=Date.now()) sessions.delete(k);
+    for (const [k,a] of attempts) if(a.expires<=Date.now()) attempts.delete(k);
+  },60000);
+  cleanup.unref();
+  const secure=process.env.RAILWAY_ENVIRONMENT_ID || process.env.NODE_ENV==='production';
+  const cookie=(token,seconds)=>'simkedin_session='+token+'; Path=/; HttpOnly; SameSite=Lax; Max-Age='+seconds+(secure?'; Secure':'');
+  function checkSimulation(session,id) {
+    const version=lookup(session.simulation);
+    if (!version || session.simulation!==id || (!version.open && session.role!=='admin')) reject(409,'Simulation unavailable. Choose an active simulation.');
+  }
+  function simulationTime(id, clock, world) {
+    const version=lookup(id);
+    if (!version) reject(404,'Simulation unavailable.');
+    return new Date((version.pausedAt ?? clock.getTime())-(version.pausedMs||0)+(world?._time?.offset||0));
+  }
+  function checkRunning(session,id) {
+    checkSimulation(session,id);
+    if (!lookup(id).open) reject(409,'This simulation is paused.');
+  }
+  function loginForm(version) {
+    const title=version?escape(version.name):'Administrator access';
+    const context=hidden('simulation',version?.id||'');
+    return '<section class="card login"><h2>'+title+'</h2>'+form('/login',context+'<label>Username<input name="username" autocomplete="username" required autofocus></label><label>Password<input name="password" type="password" autocomplete="current-password" required></label>'+button('Sign in'))+'</section><a href="/login">All active simulations</a>';
+  }
+  function simulationList(res) {
+    const cards=index.versions.filter(v=>v.open).map(v=>'<article><a href="/login?simulation='+encodeURIComponent(v.id)+'">'+escape(v.name)+'</a></article>').join('');
+    page(res,'Active simulations','<section>'+(cards||'<p>No simulations are active.</p>')+'</section><a href="/login?admin=1">Administrator sign-in</a>');
+  }
+  function adminPage(res,session) {
+    const options=datasets.map(v=>'<option>'+v+'</option>').join('');
+    const rows=index.versions.map(v=>{
+      const id=hidden('id',v.id);
+      const live=v.open;
+      const edit='<details><summary>Edit version</summary>'+form('/admin/rename',id+'<label>Name<input required maxlength="80" name="name" value="'+escape(v.name)+'"></label>'+button('Rename'))+form('/admin/clone',id+'<label>Copy name<input required maxlength="80" name="name" placeholder="New version name"></label>'+button('Clone current data'))+'</details>';
+      return '<article><div class="version-info"><div class="version-title"><h3>'+escape(v.name)+'</h3><span class="status '+(live?'active':'paused')+'">'+(live?'Active':'Paused')+'</span></div><small>'+escape(v.seed)+' · '+escape(v.created.slice(0,10))+'</small></div><div class="tools"><a href="/admin/time?id='+encodeURIComponent(v.id)+'">Time machine</a>'+form('/admin/open',id+button('Open feed'))+form(live?'/admin/pause':'/admin/activate',id+button(live?'Pause':'Activate'))+'</div>'+edit+'</article>';
+    }).join('');
+    page(res,'Simulations','<section class="card"><h2>Create a simulation</h2>'+form('/admin/create','<label>Name<input required maxlength="80" name="name" placeholder="December hiring run"></label><label>Starting dataset<select name="seed">'+options+'</select></label>'+button('Create simulation'))+'</section><section><h2>Versions</h2>'+rows+'</section>',session);
+  }
+  async function manage(operation, data, clock) {
+    const next=structuredClone(index);
+    const now=clock.getTime();
+    if (operation==='create' || operation==='clone') {
+      const name=nameFrom(data.name);
+      const source=lookup(data.id);
+      if (operation==='clone' && !source) reject(404,'Simulation unavailable.');
+      const key=operation==='clone'?source.seed:data.seed;
+      if (!datasets.includes(key)) reject(400,'Unknown dataset.');
+      const world=operation==='create'?await seedWorld(key,clock):await worldFor(source.id);
+      const id=randomUUID();
+      await save(world,worldFile(id));
+      next.versions.push({id,name,seed:key,open:false,pausedAt:now,pausedMs:source && operation==='clone'?now-simulationTime(source.id,clock).getTime():0,created:new Date().toISOString()});
+    } else {
+      const row=next.versions.find(v=>v.id===data.id);
+      if (!row) reject(404,'Simulation unavailable.');
+      if (operation==='rename') row.name=nameFrom(data.name);
+      else if (operation==='activate') {
+        if (!row.open && row.pausedAt!=null) row.pausedMs=(row.pausedMs||0)+Math.max(0,now-row.pausedAt);
+        row.open=true; delete row.pausedAt;
+      } else if (operation==='pause') {
+        if (row.open) row.pausedAt=now;
+        row.open=false;
+      }
+      else reject(404,'Action unavailable.');
+    }
+    await save(next,indexFile);
+    index=next;
+  }
+  async function timeMachine(req,res,url,session) {
+    const get=req.method==='GET';
+    const data=get?{id:new URL(req.url,'http://localhost').searchParams.get('id')}:await fields(req);
+    await serialize(async()=>{
+      const version=lookup(data.id);
+      if(!version)reject(404,'Simulation unavailable.');
+      const world=await worldFor(version.id);
+      const now=simulationTime(version.id,await readClock(),world).getTime();
+      const timePage='/admin/time?id='+encodeURIComponent(version.id);
+      const id=hidden('id',version.id);
+      const name='<p>'+escape(version.name)+' · '+(version.open?'Active':'Paused')+'</p>';
+      const revision=world._time?.revision||0;
+      if(get && url==='/admin/time'){
+        const control='<label>Dubai date and time<input type="datetime-local" step="1" name="target" required value="'+localTime(now)+'"></label>';
+        page(res,'Time machine','<section class="card">'+name+form('/admin/time/preview',id+control+button('Preview jump'))+'</section><a href="/admin">Back to simulations</a>',session);return;
+      }
+      if(req.method!=='POST')reject(405,'Use the time machine form.');
+      if(url==='/admin/time/preview'){
+        const target=parseLocalTime(data.target),rewind=target<now;
+        const before=counts(world);
+        const reverted=jump(world,now,target);
+        const after=counts(world);
+        const removed=Object.keys(before).filter(k=>before[k]>after[k]).map(k=>'<li>'+escape(k)+': '+(before[k]-after[k])+'</li>').join('');
+        const token=randomUUID();
+        session.jump={id:version.id,target,rewind,revision,token};
+        const details=rewind?'<p>Rewind to this time and discard later changes. Recorded updates to undo: '+reverted+'. For older imported data, rewinds use creation timestamps.</p>'+(removed?'<ul>'+removed+'</ul>':'<p>No dated content will be removed.</p>'):'<p>Advance the clock. Scheduled posts due by the new time will be visible.</p>';
+        page(res,'Confirm time jump','<section class="card">'+name+'<p>'+localTime(now).replace('T',' ')+' → <strong>'+localTime(target).replace('T',' ')+'</strong> (Dubai)</p>'+details+form('/admin/time/apply',id+hidden('token',token)+button(rewind?'Confirm rewind':'Confirm jump'))+'<p><a href="'+timePage+'">Cancel</a></p></section>',session);return;
+      }
+      const plan=session.jump;
+      if(url!=='/admin/time/apply'||!plan||plan.id!==version.id||plan.token!==data.token||plan.revision!==revision||plan.rewind!==(plan.target<now))reject(409,'The simulation or target changed. Preview the jump again.');
+      jump(world,now,plan.target);
+      await save(world,worldFile(version.id));
+      delete session.jump;redirect(res,timePage);
+    });
+  }
+  function actors(world,kind) {
+    return kind==='company' ? world.companies : world.people;
+  }
+  function npcList(res, session, world) {
+    const companies = new Map(world.companies.map(company => [company.id,company.name]));
+    const section = (kind,title) => {
+      const records = [...actors(world,kind)].sort((a,b)=>a.name.localeCompare(b.name));
+      const cards = records.map(record=>{
+        const detail = kind==='company' ? record.industry : [record.role,companies.get(record.company)].filter(Boolean).join(' · ');
+        return '<li><button name="actor" value="'+escape(record.id)+'"><strong>'+escape(record.name)+
+          '</strong><small>'+escape(detail||'')+'</small></button></li>';
+      }).join('');
+      const list = form('/simulant/select',hidden('simulation',session.simulation)+hidden('kind',kind)+'<ul class="npc-list">'+cards+'</ul>');
+      return '<section id="'+kind+'" aria-label="'+title+'"><h2>'+title+' ('+records.length+')</h2>'+list+'</section>';
+    };
+    page(res,'Choose an NPC','<p>'+escape(lookup(session.simulation).name)+' · <a href="#person">People</a> · <a href="#company">Companies</a></p>'+section('person','People')+section('company','Companies'),session);
+  }
+  async function route(req,res,url,clock) {
+    res.setHeader('Cache-Control','no-store');
+    res.setHeader('X-Content-Type-Options','nosniff');
+    res.setHeader('X-Frame-Options','DENY');
+    res.setHeader('Content-Security-Policy',"default-src 'self'; img-src 'self' data:; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
+    const get=req.method==='GET';
+    const post=req.method==='POST';
+    if (get && url==='/health') {res.end('ok');return true;}
+    if (get && url==='/style.css') return false;
+    if (post) {
+      let origin;
+      try { origin=new URL(req.headers.origin); } catch {}
+      if (origin?.host!==req.headers.host || !['https:','http:'].includes(origin?.protocol)) reject(403,'Same-origin request required.');
+    }
+    const token=/(?:^|;\s*)simkedin_session=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie||'')?.[1];
+    let session=sessions.get(token);
+    if (session?.expires<=Date.now()) {sessions.delete(token);session=null;}
+    if (url==='/login' && get) {
+      const params=new URL(req.url,'http://localhost').searchParams;
+      const version=lookup(params.get('simulation'));
+      if(session) redirect(res,'/account');
+      else if(version?.open) page(res,'Sign in',loginForm(version));
+      else if(params.get('admin')==='1') page(res,'Sign in',loginForm(null),null,200,true);
+      else simulationList(res);
+      return true;
+    }
+    if (url==='/login' && post) {
+      const data=await fields(req);
+      const version=lookup(data.simulation);
+      if (data.simulation && !version?.open) {simulationList(res);return true;}
+      const ip=secure ? String(req.headers['x-forwarded-for']||req.socket.remoteAddress).split(',').at(-1).trim() : req.socket.remoteAddress;
+      let attempt=attempts.get(ip);
+      if (!attempt || attempt.expires<=Date.now()) {attempt={count:0,expires:Date.now()+60000};attempts.set(ip,attempt);}
+      if (attempt.count>=20) reject(429,'Try again in a minute.');
+      const match=timingSafeEqual(passwords.get(data.username)||Buffer.alloc(32),digest(data.password||''));
+      if (!match || !passwords.has(data.username) || (!version && data.username!=='admin')) {attempt.count++;page(res,'Sign in','<p role="alert">Incorrect username or password.</p>'+loginForm(version),null,401,!version);return true;}
+      const next=randomBytes(32).toString('hex');
+      if (token) sessions.delete(token);
+      const signedIn={role:data.username,simulation:version?.id||null,expires:Date.now()+ttl};
+      sessions.set(next,signedIn);
+      res.setHeader('Set-Cookie',cookie(next,ttl/1000));
+      redirect(res,signedIn.role==='user'?await feedFor(signedIn):signedIn.role==='admin'?'/admin':'/simulant/npcs');return true;
+    }
+    if (!session) {
+      if (!get || url.startsWith('/api/')) reject(401,'Sign in to continue.');
+      redirect(res,'/login');return true;
+    }
+    if (post && url==='/logout') {sessions.delete(token);res.setHeader('Set-Cookie',cookie('',0));redirect(res,'/login');return true;}
+    if(session.role!=='admin' && !lookup(session.simulation)?.open){
+      if(get && !url.startsWith('/api/')) page(res,'Simulation paused','<p>'+escape(lookup(session.simulation)?.name||'This simulation')+' will be available again when the admin activates it.</p><a href="/account">Check again</a>',session);
+      else reject(409,'This simulation is paused.');
+      return true;
+    }
+    req.portalSession=session;
+    if (get && (/^\/feed\/?$/.test(url) || /^\/in\/[^/]+\/feed\/?$/.test(url))) {
+      if (!session.simulation) {redirect(res,'/admin');return true;}
+      if (session.role==='simulant' && !session.identity) {redirect(res,'/simulant/npcs');return true;}
+      const canonical=await feedFor(session);
+      if (url!==canonical) {
+        redirect(res,canonical+new URL(req.url,'http://localhost').search);
+        return true;
+      }
+    }
+    const home={admin:'/admin',user:'/feed/',simulant:'/simulant'}[session.role];
+    if (get && (url==='/account'||url==='/')) {
+      if(session.role==='user' && url==='/account') page(res,'Your simulation','<section class="card"><h2>'+escape(lookup(session.simulation).name)+'</h2><a class="button" href="'+await feedFor(session)+'">Open feed</a></section>',session);
+      else redirect(res,home);
+      return true;
+    }
+    if (url==='/admin'||url.startsWith('/admin/')) {
+      if(session.role!=='admin') reject(403,'Administrator access required.');
+      if(get && url==='/admin') adminPage(res,session);
+      else if(['/admin/time','/admin/time/preview','/admin/time/apply'].includes(url))await timeMachine(req,res,url,session);
+      else if(post && url==='/admin/open'){
+        const data=await fields(req);
+        if(!lookup(data.id)) reject(404,'Simulation unavailable.');
+        session.simulation=data.id;redirect(res,await feedFor(session));
+      } else if(post && ['/admin/create','/admin/clone','/admin/activate','/admin/pause','/admin/rename'].includes(url)) {
+        const data=await fields(req);await serialize(()=>manage(url.split('/')[2],data,clock));redirect(res,'/admin');
+      } else reject(404,'Unknown admin page.');
+      return true;
+    }
+    if(session.role==='simulant') {
+      const identity=session.identity;
+      const selected=identity?.simulation===session.simulation;
+      if(get && url==='/simulant') redirect(res,selected?await feedFor(session):'/simulant/npcs');
+      else if(get && url==='/simulant/npcs') npcList(res,session,await worldFor(session.simulation));
+      else if(post && url==='/simulant/select') {
+        const data=await fields(req);
+        const feed=await serialize(async ()=>{
+          checkSimulation(session,data.simulation);
+          const world=await worldFor(session.simulation);
+          if (!['person','company'].includes(data.kind) || !actors(world,data.kind).some(a=>a.id===data.actor)) reject(400,'Choose a listed NPC.');
+          delete session.profileEdit;
+          session.identity={simulation:session.simulation,kind:data.kind,id:data.actor};
+          return participantFeedPath(world,session.identity);
+        });
+        redirect(res,feed);
+      } else if (!selected) {
+        if (!get || url.startsWith('/api/')) reject(409,'Choose an NPC first.');
+        redirect(res,'/simulant/npcs');
+      } else if ([ '/simulant/profile','/simulant/profile/confirm','/simulant/profile/update' ].includes(url)) {
+        await serialize(async ()=>{
+          checkRunning(session,session.simulation);
+          const world=await worldFor(session.simulation);
+          const before=structuredClone(world);
+          await profileRoute({req,res,url,session,world,saveWorld:async updated=>{
+            trackChanges(before,updated,simulationTime(session.simulation,await readClock(),before));
+            await save(updated,worldFile(session.simulation));
+          }});
+        });
+      } else if ((post && url==='/api/action') || (get && (['/api/state','/api/messages','/messaging','/app.js','/mynetwork/invitation-manager/','/mynetwork/invitation-manager/sent/'].includes(url) || /^\/(feed|assets|in|company|messaging|p)\//.test(url)))) {
+        req.npcSession=session;
+        return false;
+      } else reject(403,'This page is unavailable to simulants.');
+      return true;
+    }
+    return false;
+  }
+  return {route,checkRunning,worldFor,worldFile,simulationTime};
+}
+
+// Simulant profile editing and confirmation.
+const personFields=[
+  ['name','Name'],['role','Headline / role'],['company','Employer','company'],['current','Current role','flag'],
+  ['city','City'],['country','Country'],['about','About','long'],['education','Education','long'],
+  ['skills','Skills','lines'],['interests','Interests','lines'],['experience','Experience','jobs'],
+  ['canInvite','Accepts invitations','flag'],['slug','Profile URL slug']
+];
+const companyFields=[
+  ['name','Company name'],['tagline','Tagline'],['industry','Industry'],['sector','Sector code','number'],
+  ['location','Location'],['about','About','long'],['website','Website','url'],['size','Company size'],
+  ['followers','Follower count','number'],['specialties','Specialties','lines'],['slug','Company URL slug']
+];
+const spec=kind=>kind==='company'?companyFields:personFields;
+const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const fail=(message,status=400)=>{throw Object.assign(Error(message),{status});};
+const input=(name,value,type='text',attrs='')=>'<input name="'+name+'" type="'+type+'" value="'+escape(value)+'" '+attrs+'>';
+const linkTo=id=>id.kind==='company'?'/company/'+encodeURIComponent(id.id)+'/home/':'/in/'+encodeURIComponent(id.id)+'/';
+function editable(record,kind){
+  const values={};
+  for(const [key] of spec(kind)) if(record[key]!==undefined) values[key]=record[key];
+  values.images=record.images||{};
+  return values;
+}
+const revision=values=>createHash('sha256').update(JSON.stringify(values)).digest('hex');
+function experienceRow(job={}){
+  return '<fieldset class="experience-row"><legend>Position</legend>'+[['title','Job title'],['company','Company'],['startYear','Start year'],['description','Description']].map(([k,l])=>
+    '<label>'+l+(k==='description'?'<textarea name="job-description">'+escape(job[k])+'</textarea>':input('job-'+k,job[k],k==='startYear'?'number':'text'))+'</label>').join('')+'<button type="button" data-remove>Remove position</button></fieldset>';
+}
+function editor(values,kind,companies){
+  return spec(kind).map(([key,label,type])=>{
+    const val=values[key];
+    if(type==='jobs')return '<fieldset><legend>Experience</legend><div id="experience">'+(val||[]).map(experienceRow).join('')+'</div><template id="position">'+experienceRow()+'</template><button type="button" id="add-position">Add position</button></fieldset>';
+    let field;
+    if(type==='flag')field='<select name="'+key+'">'+[['','Unspecified'],['true','Yes'],['false','No']].map(([v,l])=>'<option value="'+v+'"'+(String(val??'')===v?' selected':'')+'>'+l+'</option>').join('')+'</select>';
+    else if(type==='company')field='<select name="company"><option value="">No employer</option>'+companies.map(c=>'<option value="'+escape(c.id)+'"'+(val===c.id?' selected':'')+'>'+escape(c.name)+'</option>').join('')+'</select>';
+    else if(type==='long'||type==='lines')field='<textarea name="'+key+'">'+escape(type==='lines'?(val||[]).join('\n'):val)+'</textarea>';
+    else field=input(key,val,type==='number'?'number':type==='url'?'url':'text',key==='name'?'required':type==='number'?'min="0" step="1"':'');
+    return '<label>'+label+(type==='lines'?' (one per line)':'')+field+'</label>';
+  }).join('')+['avatar','cover'].map(k=>{
+    const label=k==='cover'?'Cover image':kind==='company'?'Company logo':'Profile photo';
+    return '<fieldset><legend>'+label+'</legend>'+(values.images[k]?'<span>'+escape(values.images[k].name)+'</span><label><input type="checkbox" name="remove-'+k+'"> Remove image</label>':'')+'<input aria-label="'+label+'" name="'+k+'" type="file" accept="image/png,image/jpeg,image/webp"></fieldset>';
+  }).join('');
+}
+async function formData(req){
+  const chunks=[];let size=0;
+  for await(const chunk of req){size+=chunk.length;if(size>12_000_000)fail('Form is too large.',413);chunks.push(chunk);}
+  try{return await new Response(Buffer.concat(chunks),{headers:{'Content-Type':req.headers['content-type']||''}}).formData();}
+  catch{fail('Invalid form.');}
+}
+async function proposed(form,kind,base,companies){
+  const next={...base,images:{...base.images}};
+  for(const [key,label,type] of spec(kind)){
+    let value=String(form.get(key)??'').trim();
+    if(type==='jobs'){
+      const columns=['title','company','startYear','description'];
+      const lists=columns.map(k=>form.getAll('job-'+k));
+      value=lists[0].map((_,i)=>Object.fromEntries(columns.flatMap((k,n)=>{
+        const text=String(lists[n][i]??'').trim();if(!text)return [];
+        if(k==='startYear'&&!/^\d{4}$/.test(text))fail('Enter a four-digit start year.');
+        return [[k,k==='startYear'?Number(text):text]];
+      }))).filter(job=>Object.keys(job).length);
+    }else if(type==='lines')value=value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+    else if(type==='flag' && value!==''){if(!['true','false'].includes(value))fail('Invalid '+label);value=value==='true';}
+    else if(type==='number' && value!==''){if(!/^\d+$/.test(value)||!Number.isSafeInteger(Number(value)))fail('Enter a whole number for '+label);value=Number(value);}
+    else if(key==='slug'&&value&&(!/^[a-z\d]+(-[a-z\d]+)*$/i.test(value)||value.toLowerCase()==='me'))fail('Choose a unique URL slug using letters, numbers and hyphens. The word “me” is reserved.');
+    else if(type==='url'&&value){try{if(!['https:','http:'].includes(new URL(value).protocol))throw Error();}catch{fail('Enter an http or https website.');}}
+    else if(type==='company'&&value&&!companies.some(c=>c.id===value))fail('Choose an existing employer.');
+    if(key==='name'&&!value)fail('A name is required.');
+    if(value==='' || (Array.isArray(value)&&!value.length)){
+      if(base[key]==null)continue;
+      if(type==='company')value=null;
+      else if(type==='number'||type==='flag'){delete next[key];continue;}
+    }
+    next[key]=value;
+  }
+  for(const key of ['avatar','cover']){
+    if(form.has('remove-'+key))delete next.images[key];
+    const file=form.get(key);if(!file?.size)continue;
+    if(file.size>5_000_000||!['image/png','image/jpeg','image/webp'].includes(file.type))fail('Use a PNG, JPEG or WebP image up to 5 MB.');
+    next.images[key]={name:file.name,type:file.type,size:file.size,data:'data:'+file.type+';base64,'+Buffer.from(await file.arrayBuffer()).toString('base64')};
+  }
+  return next;
+}
+function display(value,key,companies){
+  if(key==='company')return companies.find(c=>c.id===value)?.name||'—';
+  if(Array.isArray(value))return value.map(v=>typeof v==='object'?[v.title,v.company,v.startYear,v.description].filter(Boolean).join(' · '):v).join('\n')||'—';
+  if(typeof value==='boolean')return value?'Yes':'No';
+  return value?.data?'<img class="profile-preview" alt="'+escape(value.name)+'" src="'+escape(value.data)+'">':value??'—';
+}
+function confirmPage(old,next,kind,companies){
+  const rows=[];
+  for(const [key,label] of [...spec(kind),['avatar',kind==='company'?'Company logo':'Profile photo'],['cover','Cover image']]){
+    const image=['avatar','cover'].includes(key);
+    const before=(image?old.images:old)[key],after=(image?next.images:next)[key];
+    if(same(before,after))continue;
+    const format=v=>image && v?.data?display(v,key,companies):escape(display(v,key,companies));
+    rows.push('<tr><th>'+label+'</th><td>'+format(before)+'</td><td>'+format(after)+'</td></tr>');
+  }
+  return rows.length?'<table class="changes"><thead><tr><th>Field</th><th>Before</th><th>After</th></tr></thead><tbody>'+rows.join('')+'</tbody></table>':'<p>No fields changed.</p>';
+}
+async function profileRoute({req,res,url,session,world,saveWorld}){
+  const identity=session.identity, kind=identity.kind;
+  const collection=kind==='company'?world.companies:world.people;
+  const record=collection.find(x=>x.id===identity.id);
+  if(!record)fail('Profile is unavailable.',404);
+  const base=editable(record,kind),version=(world._time?.epoch||0)+'-'+revision(base);
+  const route='/simulant/profile',pending=session.profileEdit;
+  const context=hidden('actor',identity.id)+hidden('simulation',identity.simulation)+hidden('version',version);
+  const back='<a href="'+linkTo(identity)+'">Cancel</a>';
+  if(req.method==='GET' && url===route){
+    const returning=new URL(req.url,'http://localhost').searchParams.has('back');
+    if(!returning)delete session.profileEdit;
+    const values=returning && pending?.actor===identity.id && pending.version===version?pending.values:base;
+    const body='<form class="profile-fields card" method="post" enctype="multipart/form-data" action="'+route+'/confirm">'+context+editor(values,kind,world.companies)+'<div class="tools"><button>Confirm changes</button>'+back+'</div></form><script type="module" src="/app.js"></script>';
+    page(res,kind==='company'?'Edit company profile':'Edit person profile',body,session);return;
+  }
+  if(req.method!=='POST')fail('Profile action unavailable.',404);
+  const form=await formData(req);
+  if(form.get('actor')!==identity.id||form.get('simulation')!==identity.simulation||form.get('version')!==version)fail('The profile or selection changed. Reopen Edit profile to continue.',409);
+  if(url===route+'/confirm'){
+    const values=await proposed(form,kind,pending?.actor===identity.id && pending.version===version?pending.values:base,world.companies);
+    if(values.slug && collection.some(x=>x.id!==record.id && [x.id,x.slug].includes(values.slug)))fail('That profile URL is already taken.');
+    const token=randomUUID();
+    session.profileEdit={actor:identity.id,version,values,token};
+    const buttons='<div class="tools"><button>Update profile</button><a href="'+route+'?back=1">Back to edit</a>'+back+'</div>';
+    page(res,'Confirm changes',confirmPage(base,values,kind,world.companies)+'<form method="post" action="'+route+'/update">'+context+hidden('token',token)+buttons+'</form>',session);return;
+  }
+  if(url!==route+'/update'||!pending||pending.token!==form.get('token')||pending.version!==version||pending.actor!==identity.id)fail('Confirm your changes before updating.',409);
+  if(pending.values.slug && collection.some(x=>x.id!==record.id && [x.id,x.slug].includes(pending.values.slug)))fail('That profile URL is already taken.',409);
+  for(const [key] of spec(kind)){if(key in pending.values)record[key]=pending.values[key];else delete record[key];}
+  record.images=pending.values.images;
+  await saveWorld(world);delete session.profileEdit;
+  redirect(res,linkTo(identity));
+}
+
+start().catch(error => {
+  console.error(error.message);
+  process.exitCode = 1;
+});

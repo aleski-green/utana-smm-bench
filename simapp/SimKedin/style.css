@@ -1,7 +1,9 @@
+/* Feed, profiles, messaging, and other app screens. */
+@scope (html:not(.portal)) {
 *{box-sizing:border-box}body{margin:0;background:#f3f2ef;color:#202124;font:16px/1.45 Arial,sans-serif}button,input,textarea,select{font:inherit}a{color:#0a66c2;text-decoration:none}a:hover{text-decoration:underline}button{cursor:pointer;border:1px solid #9b9b9b;border-radius:20px;padding:7px 17px;background:white;color:#343434;font-weight:600}button:hover{background:#edf3f8}button:disabled{cursor:default;opacity:.5}.primary{background:#0a66c2;color:#fff;border-color:#0a66c2}.primary:hover{background:#004182}.quiet{border:0;border-radius:5px}.danger{color:#a4262c}input,textarea,select{display:block;width:100%;padding:9px;border:1px solid #7b7b7b;border-radius:4px;background:#fff;color:#222}textarea{min-height:105px;resize:vertical}label{display:block;margin:15px 0 6px}header{position:sticky;top:0;z-index:5;background:#fff;border-bottom:1px solid #ddd}nav{max-width:1120px;margin:auto;display:flex;align-items:center;gap:24px;min-height:64px;padding:8px 12px}nav a,nav button{white-space:nowrap;font-size:14px}.logo{background:#0a66c2;color:white;border:0;border-radius:3px;font-size:24px;font-weight:bold;padding:0 5px;line-height:32px}.search{display:flex;flex:1;max-width:310px}.search input{background:#edf3f8;border:0}.search button{border:0;background:#edf3f8;border-radius:0}main{max-width:1120px;margin:24px auto;display:grid;grid-template-columns:225px minmax(0,1fr) 260px;gap:20px;padding:0 12px}.wide{grid-column:span 2}.full{grid-column:1/-1}.card{background:#fff;border:1px solid #d5d5d5;border-radius:8px;margin-bottom:16px;padding:20px;overflow-wrap:anywhere}.card h1{font-size:24px}.card h2{font-size:20px}.card h3{font-size:18px}h1,h2,h3,p{margin-top:0}h2,h3{margin-bottom:12px}.muted{color:#626262;font-size:14px}.banner{height:100px;background:#d5e5e8;margin:-20px -20px 0;border-radius:8px 8px 0 0;display:flex;align-items:center;padding:20px;font-weight:bold;color:#385b64;letter-spacing:1px}.avatar{display:inline-grid;place-items:center;border-radius:50%;background:#e35a83;color:white;width:52px;height:52px;font-size:23px;margin-right:12px;flex-shrink:0}.avatar.large{width:88px;height:88px;border:4px solid white;margin-top:-24px;font-size:34px}.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.between{display:flex;justify-content:space-between;align-items:start;gap:12px}.stack>*{display:block;margin-bottom:12px}.divider{border-top:1px solid #ddd;margin:16px 0}.post-text{white-space:pre-wrap}.post-image{max-width:100%;max-height:360px;object-fit:contain;display:block;margin:15px auto}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:16px}.actions button{border:0;border-radius:4px}.selected{color:#0a66c2;background:#e7f3ff}.tag{padding:3px 8px;background:#edf3f8;border-radius:4px;font-size:14px}.job-grid{display:grid;grid-template-columns:40% 60%;border:1px solid #ddd;background:white;border-radius:8px;overflow:hidden}.job-list{max-height:75vh;overflow:auto;border-right:1px solid #ddd}.job-list button{display:block;text-align:left;border:0;border-bottom:1px solid #ddd;border-radius:0;width:100%;padding:18px}.job-detail{padding:24px}.people{display:grid;grid-template-columns:1fr 1fr;gap:14px}.person{border:1px solid #ddd;border-radius:7px;padding:18px}.small{font-size:14px}dialog{width:min(680px,95vw);max-height:88vh;border:1px solid #ccc;border-radius:9px;padding:0;box-shadow:0 14px 45px #0004}dialog::backdrop{background:#0008}.modal-head{padding:17px 24px;border-bottom:1px solid #ddd;display:flex;justify-content:space-between;align-items:center;gap:12px}.modal-head h2{margin:0;font-size:21px}.modal-body{padding:22px 24px;max-height:65vh;overflow:auto}.modal-foot{padding:16px 24px;border-top:1px solid #ddd;display:flex;justify-content:flex-end;gap:10px}.error{color:#a4262c;background:#fff1ef;padding:12px;border-radius:4px;margin-bottom:12px}.composer{border:0;min-height:220px;padding:0}.file{padding:12px;background:#f5f5f5;border-radius:5px}.menu{display:grid;gap:6px;min-width:180px}.menu button{text-align:left;border:0}.inline{display:inline-block;width:auto;margin-right:8px}#toast:empty{display:none}#toast{position:fixed;bottom:22px;left:24px;max-width:480px;background:#243746;color:white;padding:14px 22px;border-radius:6px;z-index:50}table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:9px;border-bottom:1px solid #ddd}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f6f8;padding:14px;max-height:400px;overflow:auto}code{font-size:14px}.skip{position:absolute;left:-9999px}.skip:focus{left:8px;top:8px;background:white;padding:8px;z-index:10}:focus-visible{outline:3px solid #0a66c2;outline-offset:3px}@media(max-width:900px){main{grid-template-columns:190px 1fr}aside.right{display:none}.wide{grid-column:2}.full{grid-column:1/-1}nav{gap:10px}.search{max-width:200px}}@media(max-width:620px){main{display:block}aside.left{display:none}nav{flex-wrap:wrap}.search{max-width:none}.job-grid,.people{display:block}.job-list{max-height:260px}.card{padding:16px}.person{margin-bottom:12px}}
 
 /* Presentation for captured views. No generated text, node removal or reordering. */
-:root{--sl-blue:#0a66c2;--sl-ink:#253343;--sl-muted:#667584;--sl-line:#dce2e8;--sl-bg:#f3f2ef;--sl-shadow:0 2px 6px #24374706}
+:scope{--sl-blue:#0a66c2;--sl-ink:#253343;--sl-muted:#667584;--sl-line:#dce2e8;--sl-bg:#f3f2ef;--sl-shadow:0 2px 6px #24374706}
 body{background:var(--sl-bg);color:var(--sl-ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif}
 button,input,textarea,select{font:inherit}button,a,input,textarea,select{touch-action:manipulation}
 button{min-height:38px;line-height:1.35;border-color:#b6c3ce;padding:8px 16px;white-space:normal;max-width:100%}
@@ -1513,4 +1515,112 @@ body:has(#company-followup) #portal-account {bottom:auto;top:8px;left:auto;right
   .message-thread {padding:0 14px 14px}
   .message-history {height:clamp(175px,32vh,300px)}
   .message-entry {max-width:92%}
+}
+}
+
+/* Sign-in, simulation administration, and NPC management. */
+@scope (html.portal) {
+:scope{font:16px/1.45 system-ui,sans-serif;color:#192d29;background:#f4f6f2}
+*{box-sizing:border-box}
+body{margin:0}
+header,main{max-width:980px;margin:auto;padding:1.4rem clamp(1rem,4vw,3rem)}
+header{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #c9d3ce}
+.brand{font-size:1.3rem;font-weight:750;text-decoration:none;letter-spacing:-.04em}
+a{color:#144e40}
+nav,.tools,article{display:flex;align-items:center;gap:1rem}
+nav form{margin:0}
+h1{font:500 clamp(2.3rem,6vw,3.4rem)/1.1 Georgia,serif;letter-spacing:-.04em;margin:1rem 0 1.8rem}
+h2{font-size:1.2rem;margin:0 0 1rem}
+h3{margin:0 0 .3rem;font-size:1rem}
+section{margin:0 0 1.8rem}
+.card,article{border:1px solid #cdd6cf;background:white;border-radius:12px;padding:1.35rem}
+article{justify-content:space-between;align-items:flex-start;margin-bottom:.65rem}
+form{display:flex;flex-wrap:wrap;gap:1rem;align-items:end}
+label{display:grid;gap:.35rem;flex:1;min-width:9rem;font-size:.88rem;font-weight:600}
+button,.button,input,select,textarea{font:inherit;border-radius:6px;padding:.65rem .8rem}
+button,.button{border:0;background:#174e41;color:#fff;cursor:pointer;text-decoration:none;font-weight:600}
+input,select,textarea{background:#fff;border:1px solid #a3b3aa;color:inherit;max-width:100%;width:100%}
+textarea{min-height:6rem}.login{max-width:27rem}.login form,details form{display:grid}details form{padding-top:.8rem}
+summary{cursor:pointer;color:#205546}small{color:#53665d}
+:focus-visible{outline:3px solid #478992;outline-offset:2px}
+@media(max-width:620px){form,.tools,article{align-items:stretch;flex-direction:column}label{min-width:0}nav form{display:block}}
+
+.npc-list{display:grid;width:100%;grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr));gap:.65rem;margin:0;padding:0;list-style:none}
+.npc-list button{display:grid;align-content:start;gap:.3rem;width:100%;height:100%;text-align:left;background:#fff;border:1px solid #cdd6cf;color:inherit;padding:1rem}
+.npc-list button:hover{background:#e7f0e9;border-color:#759c86}
+.npc-list small{font-weight:400}
+.acting-as{margin-bottom:1.6rem}
+.profile-fields{display:grid;max-width:44rem;align-items:stretch;gap:1.15rem}
+.profile-fields fieldset{min-width:0;border:1px solid #cdd6cf;padding:1rem;border-radius:8px}
+.profile-fields legend{font-weight:600}
+.profile-fields .experience-row{margin:.5rem 0;display:grid;gap:.7rem}
+.profile-fields input[type=checkbox]{width:auto;justify-self:start}
+.changes{width:100%;table-layout:fixed;border-collapse:collapse;background:white;margin-bottom:1.5rem}
+.changes td,.changes th{padding:.75rem;border:1px solid #cdd6cf;text-align:left;vertical-align:top;white-space:pre-wrap;overflow-wrap:anywhere}
+.profile-preview{width:100%;max-height:8rem;object-fit:contain}
+
+/* Admin pages follow the feed's typography, cards and action colors. */
+:where(:scope).admin-portal {
+  --blue: #0a66c2;
+  --blue-hover: #004182;
+  --ink: #253343;
+  --border: #dce2e8;
+  background: #f3f2ef;
+  color: var(--ink);
+  font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
+}
+:where(:scope).admin-portal header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  max-width: none;
+  min-height: 64px;
+  padding: 10px max(16px, calc((100% - 1080px) / 2));
+  border-color: var(--border);
+  background: #fff;
+}
+:where(:scope).admin-portal .brand {color: var(--blue); font-size: 24px}
+:where(:scope).admin-portal nav a {text-transform: capitalize}
+:where(:scope).admin-portal main {max-width: 1112px; padding: 24px 16px}
+:where(:scope).admin-portal h1 {font-family: inherit; font-size: 28px; font-weight: 650; line-height: 1.3; letter-spacing: -.02em; margin: 0 0 20px}
+:where(:scope).admin-portal h2 {font-size: 20px}
+:where(:scope).admin-portal h3 {font-size: 17px; margin: 0}
+:where(:scope).admin-portal .card, :where(:scope).admin-portal article {
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 2px 6px #24374706;
+  overflow-wrap: anywhere;
+}
+:where(:scope).admin-portal .card > p:first-child {margin-top: 0}
+:where(:scope).admin-portal .card > p:last-child {margin-bottom: 0}
+:where(:scope).admin-portal article {display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 12px}
+:where(:scope).admin-portal .version-title {display: flex; flex-wrap: wrap; gap: 8px; align-items: center}
+:where(:scope).admin-portal small {color: #526372}
+:where(:scope).admin-portal .status {border-radius: 4px; font-size: 12px; font-weight: 600; padding: 2px 8px}
+:where(:scope).admin-portal .active {color: #004182; background: #e7f3ff}
+:where(:scope).admin-portal .paused {color: #465769; background: #eef1f4}
+:where(:scope).admin-portal details {grid-column: 1 / -1; border-top: 1px solid var(--border); padding-top: 10px}
+:where(:scope).admin-portal details form {display: flex; max-width: 34rem}
+:where(:scope).admin-portal .tools {gap: 10px; flex-wrap: wrap}
+:where(:scope).admin-portal a, :where(:scope).admin-portal summary {color: var(--blue); font-weight: 600; text-decoration: none}
+:where(:scope).admin-portal a:hover, :where(:scope).admin-portal summary:hover {text-decoration: underline}
+:where(:scope).admin-portal input, :where(:scope).admin-portal select {min-width: 0; min-height: 42px; border: 1px solid #8999a7; border-radius: 5px}
+:where(:scope).admin-portal button {
+  min-height: 38px;
+  border: 1px solid var(--blue);
+  border-radius: 20px;
+  padding: 7px 17px;
+  background: var(--blue);
+  color: #fff;
+}
+:where(:scope).admin-portal button:hover {background: var(--blue-hover)}
+:where(:scope).admin-portal nav button, :where(:scope).admin-portal article button {background: white; color: var(--blue)}
+:where(:scope).admin-portal nav button:hover, :where(:scope).admin-portal article button:hover {background: #eaf2fa}
+:where(:scope).admin-portal :focus-visible {outline: 3px solid #66a8e9; outline-offset: 3px}
+@media (max-width: 620px) {
+  :where(:scope).admin-portal article {grid-template-columns: minmax(0,1fr)}
+  :where(:scope).admin-portal .tools {flex-direction: row; align-items: center}
+  :where(:scope).admin-portal .card, :where(:scope).admin-portal article {padding: 16px}
+}
 }
