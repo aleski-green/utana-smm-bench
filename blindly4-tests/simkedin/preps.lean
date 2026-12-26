@@ -377,7 +377,7 @@ def loginParticipant (who : Participant) : Journey Unit := asParticipant who do
 def runSelected (selected : List Test) (portal : Bool) : IO Unit := IO.FS.withTempDir fun scratch => do
   let dir ← IO.FS.realPath scratch
   let bin := (← IO.getEnv "BLINDLY4_BIN").getD "../blindly4/.build/release/blindly4"
-  let root := (← IO.getEnv "SIMKEDIN_DIR").getD "../../simapp/SimKedin"
+  let root := (← IO.getEnv "SIMKEDIN_DIR").getD "../../simkedin/SimKedin"
   let chrome := (← IO.getEnv "CHROME_BIN").getD "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
   IO.FS.writeFile (dir / imageName) "<svg xmlns='http://www.w3.org/2000/svg' width='120' height='60'><rect width='120' height='60' fill='teal'/></svg>"
   setClock dir 1925035200  -- 2031-01-01 12:00 UTC
