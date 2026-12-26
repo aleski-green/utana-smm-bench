@@ -164,7 +164,10 @@ async function load(){
  if(!r.ok)throw Error(x.error);
  if(s?.actor && (x.actor?.id!==s.actor.id || x.simulationId!==s.simulationId)){location.reload();throw Error('Refreshing identity');}
  s=x;
- if(s.simulationId && !document.getElementById('portal-account')){
+ const accountLink=document.getElementById('portal-account');
+ if(s.sessionRole!=='admin' && s.sessionRole!=='simulant'){
+  accountLink?.remove();
+ }else if(!accountLink){
   const link=document.createElement('a');
   link.id='portal-account';
   link.href=location.origin+(s.actor?'/simulant/npcs':'/account');
@@ -673,7 +676,7 @@ function messagingNative(recipient) {
   const navBar=group({role:'AXLink',title:'Home',href:s.feedPath||'/feed/'});
   const shell=group(group(),group(),group(),group(),group(group(),navBar,group(group(inbox))));
   const oldHistory=app.querySelector('.message-history');
-  const sameThread=oldHistory?.dataset.peer===selected;
+  const sameThread=oldHistory && oldHistory.dataset.peer===selected;
   const keepScroll=sameThread && oldHistory.scrollHeight-oldHistory.scrollTop-oldHistory.clientHeight>32;
   const scrollTop=oldHistory?.scrollTop||0;
   const switchLink=document.getElementById('portal-account');

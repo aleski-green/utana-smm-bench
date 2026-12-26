@@ -423,10 +423,24 @@ def otherSide : Participant → Participant
 
 def directMessage (sender : Participant) (npc : TestNPC) (body : String) : Journey Unit := do
   selectNPC npc
-  let (peer, recipientName, senderName) :=
-    if sender == .user then (npc.id,npc.name,aliName) else ("me",aliName,npc.name)
+  let (recipientName,senderName) :=
+    if sender == .user then (npc.name,aliName) else (aliName,npc.name)
   asParticipant sender do
-    visit ("/messaging/?recipient=" ++ peer)
+    visit "/feed/"
+    if sender == .user then
+      absent "Account"
+      press "Messaging, 0 new notifications"
+      see "Choose a recipient to start a conversation."
+      reload
+      see "Choose a recipient to start a conversation."
+      absent "Account"
+      let picker ← locate "New message" fun n => field n "role" == "AXPopUpButton" && named n "New message"
+      focusHit picker
+      key "space"; key "home"; key "down"; key "enter"
+    else
+      see "Switch NPC"
+      press "Messaging"
+      see "Switch NPC"
     fill "AXTextArea" ("Message to " ++ recipientName) body
     press "Send"
     see body

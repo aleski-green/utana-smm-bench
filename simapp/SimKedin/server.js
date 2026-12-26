@@ -160,7 +160,7 @@ function update(action, payload, clock, request) {
     if(portal)trackChanges(before,updated,clock);
     await save(updated,portal ? portal.worldFile(simulation) : stateFile);
     if (!portal) state = updated;
-    return {result, state: appState(updated, clock, actor, simulation)};
+    return {result, state: appState(updated, clock, actor, request.portalSession)};
   });
 }
 
@@ -198,7 +198,7 @@ const server = http.createServer(async (request, response) => {
     }
     if (request.method === 'GET' && pathname === '/api/state') {
       const world=await readWorld();
-      return json(response, 200, appState(world, requestTime(world), request.npcSession?.identity, simulation));
+      return json(response, 200, appState(world, requestTime(world), request.npcSession?.identity, request.portalSession));
     }
     if (request.method === 'POST' && pathname === '/api/action') {
       const {action, payload} = await readAction(request);
@@ -278,12 +278,13 @@ function mailbox(world,actor,now) {
   });
 }
 
-function appState(state, clock, actor, simulation) {
+function appState(state, clock, actor, session) {
+  const simulation=session?.simulation;
   const now = clock.getTime();
   const {seq, genesis, populationVersion, _time, ...publicWorld} = state;
   const view=clone(publicWorld);
   view.clock = clock.toISOString();
-  if (simulation) {view.simulationId=simulation;view.feedPath=participantFeedPath(state,actor);view.timelineEpoch=_time?.epoch||0;}
+  if (simulation) {view.sessionRole=session.role;view.simulationId=simulation;view.feedPath=participantFeedPath(state,actor);view.timelineEpoch=_time?.epoch||0;}
   const due = view.scheduled.filter(post => Date.parse(post.schedule) <= now);
   view.scheduled = view.scheduled.filter(post => Date.parse(post.schedule) > now);
   view.posts.unshift(...due.sort((a,b) => Date.parse(b.schedule) - Date.parse(a.schedule)));
@@ -335,7 +336,7 @@ function appState(state, clock, actor, simulation) {
     receivedInvitations:view.receivedInvitations,invitations:view.invitations,noteLength:view.limits.noteLength,
     messages:view.messages,messagingUser:{connection:userConnection,id:'me',name:candidate.name,slug:candidate.slug},
     posts:view.posts,draft:drafts[actor.id]||null,scheduled:view.scheduled.filter(p=>p.author===actor.id),
-    clock:view.clock,simulationId:view.simulationId,feedPath:view.feedPath,timelineEpoch:view.timelineEpoch,
+    clock:view.clock,sessionRole:view.sessionRole,simulationId:view.simulationId,feedPath:view.feedPath,timelineEpoch:view.timelineEpoch,
     companyOpenings:view.jobs.filter(job=>!job.closed)
       .map(({company,title,city,mode})=>({company,title,city,mode})),
     jobs:[],activity:[],applications:[],applicationDrafts:[],savedJobs:[],notifications:[]};
