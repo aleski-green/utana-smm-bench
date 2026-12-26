@@ -48,7 +48,7 @@ function nameFrom(value) {
   if (!name || name.length>80) reject(400,'Enter a simulation name of 1–80 characters.');
   return name;
 }
-async function createPortal({dataDir, serialize, readState, save, getState, seed, readClock}) {
+async function createPortal({dataDir, serialize, readState, save, getState, seed, readClock, initializeInbox}) {
   const passwords = new Map();
   for (const role of roles) {
     const password=process.env['SIMKEDIN_'+role.toUpperCase()+'_PASSWORD'];
@@ -79,6 +79,13 @@ async function createPortal({dataDir, serialize, readState, save, getState, seed
     const world=await readState(worldFile(id));
     if (!world) throw Error('Missing simulation data.');
     return world;
+  }
+  const startupTime=await readClock();
+  for (const version of index.versions) {
+    const world=await worldFor(version.id);
+    if (initializeInbox(world,simulationTime(version.id,startupTime,world))) {
+      await save(world,worldFile(version.id));
+    }
   }
   const feedFor=async session=>participantFeedPath(await worldFor(session.simulation),session.identity);
   const sessions=new Map();
@@ -131,7 +138,7 @@ async function createPortal({dataDir, serialize, readState, save, getState, seed
       if (operation==='clone' && !source) reject(404,'Simulation unavailable.');
       const key=operation==='clone'?source.seed:data.seed;
       if (!datasets.includes(key)) reject(400,'Unknown dataset.');
-      const world=operation==='create'?await seed(key):await worldFor(source.id);
+      const world=operation==='create'?await seed(key,clock):await worldFor(source.id);
       const id=randomUUID();
       await save(world,worldFile(id));
       next.versions.push({id,name,seed:key,open:false,pausedAt:now,pausedMs:source && operation==='clone'?now-simulationTime(source.id,clock).getTime():0,created:new Date().toISOString()});

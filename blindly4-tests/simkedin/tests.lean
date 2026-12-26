@@ -430,9 +430,10 @@ def directMessage (sender : Participant) (npc : TestNPC) (body : String) : Journ
     if sender == .user then
       absent "Account"
       press "Messaging, 0 new notifications"
-      see "Choose a recipient to start a conversation."
+      see "Salma Rahman sent a message"
       reload
-      see "Choose a recipient to start a conversation."
+      see "Hi Ali, congratulations on finishing your master’s! What did you learn from rerouting shipments through Fujairah?"
+      see "Message to Salma Rahman"
       absent "Account"
       let picker ← locate "New message" fun n => field n "role" == "AXPopUpButton" && named n "New message"
       focusHit picker
@@ -478,7 +479,21 @@ def contactRequest (sender : Participant) (npc : TestNPC) (note : Option String)
     revisit (received ++ "sent/")
     see "No sent invitations"
 
+def emptyInboxBeforeWelcome : Journey Unit := do
+  let dir := (← read).dir
+  let file := dir / "timeMachine.toml"
+  let previous ← IO.FS.readFile file
+  try
+    setClock dir 0
+    visit "/feed/"
+    press "Messaging, 0 new notifications"
+    see "Choose a recipient to start a conversation."
+    reload
+    see "Choose a recipient to start a conversation."
+  finally IO.FS.writeFile file previous
+
 def main : IO Unit := runSuite [
+  ("24/18/empty-inbox-before-welcome", emptyInboxBeforeWelcome),
   ("participants/message/user-to-simulant", directMessage .user ⟨"p1","Sara Malik"⟩ "Sara, can we review the Fujairah route?"),
   ("participants/message/simulant-to-user", directMessage .simulant ⟨"c1","Gulf Route Logistics"⟩ "Ali, the revised freight schedule is ready."),
   ("participants/invite/user-to-simulant/with-note", contactRequest .user ⟨"p4","Daniel Reed"⟩ (some "Daniel, let’s compare dispatch plans.")),

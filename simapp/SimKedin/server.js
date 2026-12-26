@@ -60,6 +60,19 @@ function ensureSocialFixtures(world) {
   }
 }
 
+function initializeInbox(world, clock) {
+  if (world.inboxInitialized) return false;
+  const messages = world.messages ??= [];
+  if (!messages.some(message => message.recipient === 'me' && Date.parse(message.at) <= clock.getTime())) {
+    messages.push({
+      id: 'welcome-ali', sender: 'p18', recipient: 'me', at: clock.toISOString(),
+      text: 'Hi Ali, congratulations on finishing your master’s! What did you learn from rerouting shipments through Fujairah?'
+    });
+  }
+  world.inboxInitialized = true;
+  return true;
+}
+
 async function loadOrCreateState() {
   await mkdir(dataDir, {recursive: true});
   const saved = await readState(stateFile);
@@ -245,13 +258,16 @@ async function start() {
   if (process.env.SIMKEDIN_PORTAL === '1' || process.env.RAILWAY_ENVIRONMENT_ID) {
     const {createPortal} = require('./portal');
     portal = await createPortal({
-      dataDir, serialize, readState, save, readClock, getState: () => state,
-      seed: async key => {
+      dataDir, serialize, readState, save, readClock, initializeInbox, getState: () => state,
+      seed: async (key,clock) => {
         const world = await readState(path.join(root, 'data', key + '.json'));
         ensureSocialFixtures(world);
+        initializeInbox(world,clock);
         return world;
       }
     });
+  } else if (initializeInbox(state, await readClock())) {
+    await save(state);
   }
   const port = Number(process.env.PORT || 4173);
   server.listen(port, portal && process.env.RAILWAY_ENVIRONMENT_ID ? '0.0.0.0' : '127.0.0.1', () => {
@@ -281,7 +297,7 @@ function mailbox(world,actor,now) {
 function appState(state, clock, actor, session) {
   const simulation=session?.simulation;
   const now = clock.getTime();
-  const {seq, genesis, populationVersion, _time, ...publicWorld} = state;
+  const {seq, genesis, populationVersion, inboxInitialized, _time, ...publicWorld} = state;
   const view=clone(publicWorld);
   view.clock = clock.toISOString();
   if (simulation) {view.sessionRole=session.role;view.simulationId=simulation;view.feedPath=participantFeedPath(state,actor);view.timelineEpoch=_time?.epoch||0;}
