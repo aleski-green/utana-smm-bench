@@ -14,7 +14,11 @@ if [ ! -x "${BLINDLY4_BIN:-../blindly4/.build/release/blindly4}" ]; then
   ../blindly4/macos/build.sh
 fi
 export LEAN_PATH="$build${LEAN_PATH:+:$LEAN_PATH}"
-export CASE="${CASE:-24/,participants/}"
+if [ -n "${SIMKEDIN_LOGIN_BASE_URL:-}" ]; then
+  export CASE="${CASE:-auth/}"
+else
+  export CASE="${CASE:-24/,participants/,auth/}"
+fi
 compiler=$(dirname "$(command -v "$lean")")/leanc
 if [ -x "$compiler" ]; then
   "$lean" -o "$build/preps.olean" -c "$build/preps.c" preps.lean

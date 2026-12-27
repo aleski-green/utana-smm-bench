@@ -492,7 +492,42 @@ def emptyInboxBeforeWelcome : Journey Unit := do
     see "Choose a recipient to start a conversation."
   finally IO.FS.writeFile file previous
 
+def rememberedUserLogin : Journey Unit := do
+  let login := "/user_login"
+  let welcome := "Welcome to SImKedIn a place for professional social interactions, jobs and projects"
+  visit login
+  see welcome 80
+  assertRoute login
+  fill "AXTextField" "Login" "user"
+  key "tab"
+  let password ← if (← IO.getEnv "SIMKEDIN_LOGIN_BASE_URL").isSome then
+    IO.getEnv "SIMKEDIN_USER_PASSWORD" else pure (some testPassword)
+  let s ← read
+  -- Keep the password out of command failure diagnostics.
+  let pasted ← IO.Process.output {cmd := s.bin, args := #["paste","--pid",s.pid,"--text",password.getD ""]}
+  require (pasted.exitCode == 0) "Could not enter the test user's password"
+  press "Sign in"
+  see "Me" 80
+  assertRoute (profile ++ "feed/")
+
+  checkLogin .expireSession
+  visit login
+  see "Me" 80
+  assertRoute (profile ++ "feed/")
+
+  press "Me"
+  press "Logout"
+  see "Log out?"
+  press "Yes"
+  see welcome 80
+  assertRoute login
+  checkLogin .signedOut
+  reload
+  see "Sign in" 80
+  assertRoute login
+
 def main : IO Unit := runSuite [
+  ("auth/user_login/remember-and-logout", rememberedUserLogin),
   ("24/18/empty-inbox-before-welcome", emptyInboxBeforeWelcome),
   ("participants/message/user-to-simulant", directMessage .user ⟨"p1","Sara Malik"⟩ "Sara, can we review the Fujairah route?"),
   ("participants/message/simulant-to-user", directMessage .simulant ⟨"c1","Gulf Route Logistics"⟩ "Ali, the revised freight schedule is ready."),

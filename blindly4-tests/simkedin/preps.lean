@@ -8,7 +8,8 @@ open Lean System
 
    Optional overrides: BLINDLY4_BIN, SIMKEDIN_DIR, CHROME_BIN and CASE
    (comma-separated case-name substrings). Each run uses a temporary Chrome
-   profile and a fresh S1 server. -/
+   profile and a fresh S1 server. For the login case on Railway, set
+   SIMKEDIN_LOGIN_BASE_URL and SIMKEDIN_USER_PASSWORD, then run run.sh. -/
 namespace Sim
 
 structure Session where
@@ -54,7 +55,7 @@ def visit (route : String) : Journey Unit := do
       key "command+a"
       discard <| ax "paste" #["--text",url]
       let entered := field (← ax "focused") "value"
-      if entered == url || "http://" ++ entered == url then
+      if entered == url || "http://" ++ entered == url || "https://" ++ entered == url then
         key "enter"
         IO.sleep 450
         return
@@ -96,15 +97,15 @@ def tree : Journey Json := do
 def named (n : Json) (label : String) :=
   ["title","description","value"].any fun k => field n k == label
 
-def locate (description : String) (accept : Json → Bool) : Journey Hit := do
-  for _ in [:5] do
+def locate (description : String) (accept : Json → Bool) (attempts := 5) : Journey Hit := do
+  for _ in [:attempts] do
     let hits := scan (← tree) "" false accept
     if let some hit := hits[0]? then return hit
     IO.sleep 150
   throw <| IO.userError s!"AX control or evidence missing: {description}"
 
-def see (label : String) : Journey Unit := do
-  discard <| locate label (named · label)
+def see (label : String) (attempts := 5) : Journey Unit := do
+  discard <| locate label (named · label) attempts
 
 def absent (label : String) : Journey Unit := do
   require ((scan (← tree) "" false (named · label)).isEmpty) s!"Unexpected AX evidence: {label}"
@@ -221,7 +222,7 @@ def assertRoute (route : String) : Journey Unit := do
   try
     let url := field (← ax "focused") "value"
     let expected := (← read).base ++ route
-    require (url == expected || "http://" ++ url == expected) s!"Expected {expected}, reached {url}"
+    require (url == expected || "http://" ++ url == expected || "https://" ++ url == expected) s!"Expected {expected}, reached {url}"
   finally key "escape"
 
 /-- Select the action in the smallest AX group containing the specified evidence. -/
@@ -374,11 +375,107 @@ def loginParticipant (who : Participant) : Journey Unit := asParticipant who do
   press "Sign in"
   if who == .simulant then see "Choose an NPC" else assertRoute (profile ++ "feed/")
 
-def runSelected (selected : List Test) (portal : Bool) : IO Unit := IO.FS.withTempDir fun scratch => do
-  let dir ← IO.FS.realPath scratch
+inductive LoginCheck | expireSession | signedOut
+
+/-- Only the test fixture uses DevTools. All sign-in and logout actions use Blindly4. -/
+def checkLogin (step : LoginCheck) : Journey Unit := do
+  let s ← read
+  let script := r#"
+    const [portFile, origin, step] = process.argv.slice(1);
+    const port = require('node:fs').readFileSync(portFile, 'utf8').split('\n')[0];
+    async function check() {
+      const tabs = await (await fetch('http://127.0.0.1:' + port + '/json/list')).json();
+      const page = tabs.find(t => t.type === 'page' && new URL(t.url).origin === origin);
+      if (!page) throw Error('Missing SimKedin test tab');
+      const ws = new WebSocket(page.webSocketDebuggerUrl);
+      await new Promise((resolve,reject) => { ws.onopen = resolve; ws.onerror = reject; });
+      let id = 0;
+      function send(method, params = {}) {
+        return new Promise((resolve,reject) => {
+          const request = ++id;
+          ws.onmessage = ({data}) => {
+            const msg = JSON.parse(data);
+            if (msg.id !== request) return;
+            if (msg.error) reject(Error(method + ' failed'));
+            else resolve(msg.result);
+          };
+          ws.send(JSON.stringify({id:request, method, params}));
+        });
+      }
+      try {
+        if (step === 'expire') {
+          const cookies = async () => (await send('Network.getCookies', {urls:[origin]})).cookies;
+          const hasSession = list => list.some(c => c.name === 'simkedin_session');
+          if (!hasSession(await cookies())) throw Error('Missing initial session cookie');
+          await send('Network.deleteCookies', {name:'simkedin_session',url:origin});
+          if (hasSession(await cookies())) throw Error('Session cookie survived reset');
+        } else {
+          const expression = "(async () => location.pathname === '/user_login' && " +
+            "localStorage.getItem('simkedin.userLogin') === null && (await fetch('/api/state')).status === 401)()";
+          const {result} = await send('Runtime.evaluate', {expression,awaitPromise:true,returnByValue:true});
+          if (result.value !== true) throw Error('Expected cleared credentials and a signed-out user at /user_login');
+        }
+      } finally { ws.close(); }
+    }
+    const timeout = setTimeout(() => process.exit(1), 15000);
+    check().catch(e => { console.error(e.message); process.exitCode = 1; }).finally(() => clearTimeout(timeout));
+  "#
+  let mode := match step with | .expireSession => "expire" | .signedOut => "signedOut"
+  discard <| shell "node" #["-e",script,(s.dir/"chrome"/"DevToolsActivePort").toString,s.base,mode]
+
+def runBrowserCases (dir : FilePath) (base : String) (selected : List Test)
+    (participants loginOnly : Bool) : IO Unit := do
   let bin := (← IO.getEnv "BLINDLY4_BIN").getD "../blindly4/.build/release/blindly4"
-  let root := (← IO.getEnv "SIMKEDIN_DIR").getD "../../simkedin/SimKedin"
   let chrome := (← IO.getEnv "CHROME_BIN").getD "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+  let userData := dir / "chrome"
+  IO.FS.createDirAll (userData/"Default")
+  let prefs := Json.mkObj [("download",Json.mkObj [("default_directory",toJson dir.toString),("prompt_for_download",toJson false)]),
+    ("credentials_enable_service",toJson false),("profile",Json.mkObj [("password_manager_enabled",toJson false)])]
+  IO.FS.writeFile (userData/"Default"/"Preferences") prefs.compress
+  let debugging := if loginOnly then #["--remote-debugging-port=0"] else #[]
+  let browser ← IO.Process.spawn {cmd := chrome, args := debugging ++ #["--user-data-dir=" ++ userData.toString,"--no-first-run","--no-default-browser-check","--disable-sync","--disable-background-networking","--force-renderer-accessibility","--window-size=1350,900",base ++ "/feed/"], stdout := .null, stderr := .null}
+  try
+    let s : Session := ⟨bin,toString browser.pid,base,dir⟩
+    for _ in [:40] do
+      try
+        discard <| (ax "activate").run s
+        if !(← (nativeMatches "AXWebArea" 14).run s).isEmpty then break
+      catch _ => pure ()
+      IO.sleep 250
+    discard <| (ax "activate").run s
+    IO.sleep 400
+    if participants then
+      (loginParticipant .user).run s
+      (loginParticipant .simulant).run s
+    let mut failures := 0
+    for (title, program) in selected do
+      try
+        program.run s
+        IO.println s!"PASS {title}"
+        (← IO.getStdout).flush
+      catch e =>
+        failures := failures + 1
+        IO.eprintln s!"FAIL {title}: {e}"
+        try
+          let outline ← shell bin #["show","--pid",s.pid,"--depth","24"]
+          let clues := (outline.splitOn "\n").filter fun l => ["Address and search bar","AXHeading","click to unfollow"].any (fun needle => l.contains needle)
+          IO.eprintln (String.intercalate "\n" (clues.take 8))
+        catch _ => pure ()
+        try (key "escape").run s catch _ => pure ()
+    IO.println s!"{selected.length - failures}/{selected.length} passed"
+    require (failures == 0) "Journey suite failed"
+  finally
+    browser.kill
+    discard <| browser.wait
+
+def runSelected (selected : List Test) (portal : Bool) (loginOnly := false) : IO Unit := IO.FS.withTempDir fun scratch => do
+  let dir ← IO.FS.realPath scratch
+  if let some base ← IO.getEnv "SIMKEDIN_LOGIN_BASE_URL" then
+    require loginOnly "Remote runs support only the dedicated user login case"
+    require ((← IO.getEnv "SIMKEDIN_USER_PASSWORD").any (!·.isEmpty)) "Set SIMKEDIN_USER_PASSWORD for the remote user"
+    runBrowserCases dir base selected false true
+    return
+  let root := (← IO.getEnv "SIMKEDIN_DIR").getD "../../simkedin/SimKedin"
   IO.FS.writeFile (dir / imageName) "<svg xmlns='http://www.w3.org/2000/svg' width='120' height='60'><rect width='120' height='60' fill='teal'/></svg>"
   setClock dir 1925035200  -- 2031-01-01 12:00 UTC
   let portalEnv := #[("SIMKEDIN_PORTAL",some (if portal then "1" else "0")),
@@ -391,54 +488,22 @@ def runSelected (selected : List Test) (portal : Bool) : IO Unit := IO.FS.withTe
     require (addr.toNat?.isSome) s!"Invalid server startup: {banner}"
     let base := "http://127.0.0.1:" ++ addr
     unless portal do discard <| shell "curl" #["-fsS",base ++ "/api/profile.pdf","-o",(dir/"Resume.pdf").toString]
-    let userData := dir / "chrome"
-    IO.FS.createDirAll (userData/"Default")
-    let prefs := Json.mkObj [("download",Json.mkObj [("default_directory",toJson dir.toString),("prompt_for_download",toJson false)])]
-    IO.FS.writeFile (userData/"Default"/"Preferences") prefs.compress
-    let browser ← IO.Process.spawn {cmd := chrome, args := #["--user-data-dir=" ++ userData.toString,"--no-first-run","--no-default-browser-check","--disable-sync","--disable-background-networking","--force-renderer-accessibility","--window-size=1350,900",base ++ "/feed/"], stdout := .null, stderr := .null}
-    try
-      let s : Session := ⟨bin,toString browser.pid,base,dir⟩
-      for _ in [:40] do
-        try
-          discard <| (ax "activate").run s
-          if !(← (nativeMatches "AXWebArea" 14).run s).isEmpty then break
-        catch _ => pure ()
-        IO.sleep 250
-      discard <| (ax "activate").run s
-      IO.sleep 400
-      if portal then
-        (loginParticipant .user).run s
-        (loginParticipant .simulant).run s
-      let mut failures := 0
-      for (title, program) in selected do
-        try
-          program.run s
-          IO.println s!"PASS {title}"
-          (← IO.getStdout).flush
-        catch e =>
-          failures := failures + 1
-          IO.eprintln s!"FAIL {title}: {e}"
-          try
-            let outline ← shell bin #["show","--pid",s.pid,"--depth","24"]
-            let clues := (outline.splitOn "\n").filter fun l => ["Address and search bar","AXHeading","click to unfollow"].any (fun needle => l.contains needle)
-            IO.eprintln (String.intercalate "\n" (clues.take 8))
-          catch _ => pure ()
-          try (key "escape").run s catch _ => pure ()
-      IO.println s!"{selected.length - failures}/{selected.length} passed"
-      require (failures == 0) "Journey suite failed"
-    finally
-      browser.kill
-      discard <| browser.wait
+    runBrowserCases dir base selected (portal && !loginOnly) loginOnly
   finally
     server.kill
     discard <| server.wait
 
 def runSuite (cases : List Test) : IO Unit := do
   let filter := (← IO.getEnv "CASE").getD ""
+  let remote := (← IO.getEnv "SIMKEDIN_LOGIN_BASE_URL").isSome
+  let filter := if remote && filter.isEmpty then "auth/" else filter
   let selected := cases.filter fun c => (filter.splitOn ",").any fun part => c.1.contains part
   require (!selected.isEmpty) s!"No case matched {filter}"
+  let (loginCases, others) := selected.partition fun c => c.1.startsWith "auth/"
+  require (!remote || others.isEmpty) "Set CASE=auth/ for a remote login run"
+  unless loginCases.isEmpty do runSelected loginCases true true
   for portal in [false,true] do
-    let group := selected.filter fun c => c.1.startsWith "participants/" == portal
+    let group := others.filter fun c => c.1.startsWith "participants/" == portal
     unless group.isEmpty do runSelected group portal
 
 end Sim
