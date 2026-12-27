@@ -674,6 +674,18 @@ function page(res, title, body, session, status=200, adminTheme=session?.role===
   res.writeHead(status, {'Content-Type':'text/html; charset=utf-8'});
   res.end('<!doctype html><html lang="en" class="portal'+(adminTheme?' admin-portal':'')+'"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+escape(title)+' · SimKedin</title><link rel="stylesheet" href="/style.css"></head><body><header><a class="brand" href="/account">SimKedin</a>'+nav+'</header><main><h1>'+escape(title)+'</h1>'+body+'</main></body></html>');
 }
+function userLoginPage(res, simulation, forget=false, error='', status=200) {
+  res.writeHead(status, {'Content-Type':'text/html; charset=utf-8'});
+  res.end(`<!doctype html><html lang="en" class="portal admin-portal user-login-page"><head>
+    <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>User login · SimKedin</title><link rel="stylesheet" href="/style.css"><script type="module" src="/app.js"></script>
+    </head><body><main class="user-login-card"><h1>Welcome to SImKedIn a place for professional social interactions, jobs and projects</h1>
+    <form id="user-login" method="post" action="/user_login" ${forget?'data-forget':''}>
+    ${hidden('simulation',simulation||'')}
+    <label>Login<input name="username" autocomplete="username" required autofocus></label>
+    <label>Password<input type="password" name="password" autocomplete="current-password" required></label>
+    <p role="alert">${escape(error)}</p><button>Sign in</button></form></main></body></html>`);
+}
 async function fields(req) {
   if (req.headers['content-type']?.split(';')[0] !== 'application/x-www-form-urlencoded') reject(415,'Expected a form.');
   let size=0;
@@ -766,7 +778,7 @@ async function createPortal() {
   function loginForm(version) {
     const title=version?escape(version.name):'Administrator access';
     const context=hidden('simulation',version?.id||'');
-    return '<section class="card login"><h2>'+title+'</h2>'+form('/login',context+'<label>Username<input name="username" autocomplete="username" required autofocus></label><label>Password<input name="password" type="password" autocomplete="current-password" required></label>'+button('Sign in'))+'</section><a href="/login">All active simulations</a>';
+    return '<section class="card login"><h2>'+title+'</h2>'+form('/login',context+'<label>Username<input name="username" autocomplete="username" required autofocus></label><label>Password<input name="password" type="password" autocomplete="current-password" required></label>'+button('Sign in'))+'</section><a href="/login">All active simulations</a>'+(version?'<script type="module" src="/app.js"></script>':'');
   }
   function simulationList(res) {
     const cards=index.versions.filter(v=>v.open).map(v=>'<article><a href="/login?simulation='+encodeURIComponent(v.id)+'">'+escape(v.name)+'</a></article>').join('');
@@ -869,7 +881,7 @@ async function createPortal() {
     const get=req.method==='GET';
     const post=req.method==='POST';
     if (get && url==='/health') {res.end('ok');return true;}
-    if (get && url==='/style.css') return false;
+    if (get && (url==='/style.css' || url==='/app.js')) return false;
     if (post) {
       let origin;
       try { origin=new URL(req.headers.origin); } catch {}
@@ -878,6 +890,16 @@ async function createPortal() {
     const token=/(?:^|;\s*)simkedin_session=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie||'')?.[1];
     let session=sessions.get(token);
     if (session?.expires<=Date.now()) {sessions.delete(token);session=null;}
+    const userLogin=url==='/user_login';
+    if (userLogin && get) {
+      if (session) redirect(res,session.role==='user'?await feedFor(session):'/account');
+      else {
+        const forget=(req.headers.cookie||'').split(';').some(c=>c.trim()==='simkedin_session=signed-out');
+        if (forget) res.setHeader('Set-Cookie',cookie('',0));
+        userLoginPage(res,new URL(req.url,'http://localhost').searchParams.get('simulation'),forget);
+      }
+      return true;
+    }
     if (url==='/login' && get) {
       const params=new URL(req.url,'http://localhost').searchParams;
       const version=lookup(params.get('simulation'));
@@ -887,28 +909,48 @@ async function createPortal() {
       else simulationList(res);
       return true;
     }
-    if (url==='/login' && post) {
+    if ((url==='/login' || userLogin) && post) {
       const data=await fields(req);
-      const version=lookup(data.simulation);
+      const wantsJSON=userLogin && req.headers.accept==='application/json';
+      const version=userLogin && !data.simulation ? index.versions.find(v=>v.open) : lookup(data.simulation);
+      function loginError(status,message) {
+        if (wantsJSON) json(res,status,{error:message});
+        else if (userLogin) userLoginPage(res,data.simulation,false,message,status);
+        else page(res,'Sign in','<p role="alert">'+escape(message)+'</p>'+loginForm(version),null,status,!version);
+        return true;
+      }
+      if (userLogin && !version?.open) return loginError(409,'No active simulation is available for this login.');
       if (data.simulation && !version?.open) {simulationList(res);return true;}
       const ip=secure ? String(req.headers['x-forwarded-for']||req.socket.remoteAddress).split(',').at(-1).trim() : req.socket.remoteAddress;
       let attempt=attempts.get(ip);
       if (!attempt || attempt.expires<=Date.now()) {attempt={count:0,expires:Date.now()+60000};attempts.set(ip,attempt);}
-      if (attempt.count>=20) reject(429,'Try again in a minute.');
+      if (attempt.count>=20) return loginError(429,'Try again in a minute.');
       const match=timingSafeEqual(passwords.get(data.username)||Buffer.alloc(32),digest(data.password||''));
-      if (!match || !passwords.has(data.username) || (!version && data.username!=='admin')) {attempt.count++;page(res,'Sign in','<p role="alert">Incorrect username or password.</p>'+loginForm(version),null,401,!version);return true;}
+      if (!match || !passwords.has(data.username) || (userLogin && data.username!=='user') || (!version && data.username!=='admin')) {
+        attempt.count++;
+        return loginError(401,'Incorrect username or password.');
+      }
       const next=randomBytes(32).toString('hex');
       if (token) sessions.delete(token);
       const signedIn={role:data.username,simulation:version?.id||null,expires:Date.now()+ttl};
       sessions.set(next,signedIn);
       res.setHeader('Set-Cookie',cookie(next,ttl/1000));
-      redirect(res,signedIn.role==='user'?await feedFor(signedIn):signedIn.role==='admin'?'/admin':'/simulant/npcs');return true;
+      const location=signedIn.role==='user'?await feedFor(signedIn):signedIn.role==='admin'?'/admin':'/simulant/npcs';
+      if (wantsJSON) json(res,200,{location,simulation:signedIn.simulation});
+      else redirect(res,location);
+      return true;
     }
     if (!session) {
       if (!get || url.startsWith('/api/')) reject(401,'Sign in to continue.');
-      redirect(res,'/login');return true;
+      redirect(res,url!=='/' && publicFile(url)==='index.html'?'/user_login':'/login');return true;
     }
-    if (post && url==='/logout') {sessions.delete(token);res.setHeader('Set-Cookie',cookie('',0));redirect(res,'/login');return true;}
+    if (post && url==='/logout') {
+      sessions.delete(token);
+      const user=session.role==='user';
+      res.setHeader('Set-Cookie',user?cookie('signed-out',ttl/1000):cookie('',0));
+      redirect(res,user?'/user_login':'/login');
+      return true;
+    }
     if(session.role!=='admin' && !lookup(session.simulation)?.open){
       if(get && !url.startsWith('/api/')) page(res,'Simulation paused','<p>'+escape(lookup(session.simulation)?.name||'This simulation')+' will be available again when the admin activates it.</p><a href="/account">Check again</a>',session);
       else reject(409,'This simulation is paused.');

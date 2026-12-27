@@ -702,6 +702,7 @@ function messagingNative(recipient) {
   });
   const bar=app.querySelector('.message-nav');
   bar.insertAdjacentHTML('beforeend','<strong class="message-brand">SimKedin</strong>');
+  if(s.sessionRole==='user')bar.insertAdjacentHTML('beforeend',btn('Me','me','','quiet'));
   if(switchLink)bar.append(switchLink);
   const history=app.querySelector('.message-history');
   history.scrollTop=keepScroll?scrollTop:history.scrollHeight;
@@ -1500,7 +1501,15 @@ async function handle(name,id){
  case 'npc-more':npcFeedLimit+=20;render();break;
  case 'home':go('/feed/');break;
  case 'npc-profile-edit':location.assign('/simulant/profile');break;
- case 'me':dialog('Me',`<div class="menu">${link(s.actor?.kind==='company'?'View company page':'View profile',myPage())}${link(s.actor?.kind==='company'?'Company posts':'My activity',myPage(true))}</div>`);break;
+ case 'me':dialog('Me',`<div class="menu">${link(s.actor?.kind==='company'?'View company page':'View profile',myPage())}${link(s.actor?.kind==='company'?'Company posts':'My activity',myPage(true))}${s.sessionRole==='user'?btn('Logout','user-logout'):''}</div>`);break;
+ case 'user-logout':dialog('Log out?', '',btn('No','close')+btn('Yes','confirm-user-logout','','primary'));break;
+ case 'confirm-user-logout':{
+  const response=await fetch('/logout',{method:'POST',redirect:'manual'});
+  if(response.type!=='opaqueredirect' && response.status!==401)throw Error('Could not log out. Try again.');
+  forgetUserLogin();
+  location.replace('/user_login');
+  break;
+ }
  case 'dismiss':if(nativeOverlay){nativeOverlay=null;render();break;}if(modal.querySelector('#post-text')){capturePost();dialog('Save this post?', '<p>You can save your draft and finish it later.</p>',btn('Discard','discard-post')+btn('Save draft','save-draft','','primary'));}else if(modal.querySelector('[id^="apply-"]')||modal.querySelector('#resume-file')){dialog('Discard application?','<p>Your application has not been submitted.</p>',btn('Back','apply-show')+btn('Discard','close','','primary'));}else close();break;
  case 'close':close();break;
  case 'add-section':dialog('Add to profile',`<div class="menu">${btn('Add about','edit-about')}${btn('Add skills','edit-skills')}${btn('Add experience','edit-experience')}</div>`);break;
@@ -1621,6 +1630,57 @@ async function refreshInbox(){
  }catch{}finally{checkingInbox=false;}
 }
 
+const userLoginKey='simkedin.userLogin';
+function forgetUserLogin() {
+  try { localStorage.removeItem(userLoginKey); } catch {}
+}
+
+function bindUserLogin(form) {
+  const dedicated=form.id==='user-login';
+  let busy=false;
+  async function signIn(username,password,simulation,automatic=false) {
+    if (busy) return;
+    busy=true;
+    const submit=form.querySelector('button');
+    submit.disabled=true;
+    let alert=form.querySelector('[role="alert"]');
+    if (!alert) {
+      alert=document.createElement('p');
+      alert.setAttribute('role','alert');
+      form.insertBefore(alert,submit);
+    }
+    alert.textContent='';
+    try {
+      const response=await fetch('/user_login',{method:'POST',headers:{Accept:'application/json'},
+        body:new URLSearchParams({username,password,simulation})});
+      const result=await response.json();
+      if (!response.ok) {
+        if (automatic && (response.status===401 || response.status===409)) forgetUserLogin();
+        throw Error(result.error||'Sign-in failed. Try again.');
+      }
+      try { localStorage.setItem(userLoginKey,JSON.stringify({username,password,simulation:result.simulation})); } catch {}
+      location.replace(result.location);
+    } catch (error) {
+      alert.textContent=error.message;
+      submit.disabled=false;
+      busy=false;
+    }
+  }
+  form.addEventListener('submit',event=>{
+    if (!dedicated && form.elements.username.value!=='user') return;
+    event.preventDefault();
+    signIn(form.elements.username.value,form.elements.password.value,form.elements.simulation.value);
+  });
+  if (!dedicated) return;
+  if (form.hasAttribute('data-forget')) { forgetUserLogin(); return; }
+  let saved;
+  try { saved=JSON.parse(localStorage.getItem(userLoginKey)); } catch { forgetUserLogin(); }
+  if (saved?.username==='user' && typeof saved.password==='string' && saved.password)
+    signIn(saved.username,saved.password,form.elements.simulation.value||saved.simulation||'',true);
+}
+
+const loginForm=document.querySelector('#user-login, .login form[action="/login"]');
+if (loginForm) bindUserLogin(loginForm);
 // The server-rendered profile form and the feed share this browser entry point.
 if (app) {
   document.addEventListener('click',async e=>{const el=e.target.closest('[data-action],a');if(!el)return;if(el.dataset.action){e.preventDefault();

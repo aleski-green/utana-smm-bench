@@ -1623,4 +1623,26 @@ summary{cursor:pointer;color:#205546}small{color:#53665d}
   :where(:scope).admin-portal .tools {flex-direction: row; align-items: center}
   :where(:scope).admin-portal .card, :where(:scope).admin-portal article {padding: 16px}
 }
+:where(:scope).user-login-page body {
+  display: grid;
+  place-items: center;
+  min-height: 100svh;
+  margin: 0;
+  padding: 20px;
+  box-sizing: border-box;
+}
+:where(:scope).user-login-page .user-login-card {
+  box-sizing: border-box;
+  width: min(100%, 28rem);
+  margin: 0;
+  padding: clamp(22px, 5vw, 40px);
+  background: white;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+:where(:scope).user-login-page h1 {font-size: clamp(1.4rem, 4vw, 1.85rem); line-height: 1.25; margin: 0 0 24px}
+:where(:scope).user-login-page form {display: grid; gap: 16px}
+:where(:scope).user-login-page label {display: grid; gap: 6px}
+:where(:scope).user-login-page [role="alert"]:empty {display: none}
+:where(:scope).user-login-page [role="alert"] {color: #9c2525; margin: 0}
 }
