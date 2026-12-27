@@ -1679,7 +1679,7 @@ function bindUserLogin(form) {
     signIn(saved.username,saved.password,form.elements.simulation.value||saved.simulation||'',true);
 }
 
-const loginForm=document.querySelector('#user-login, .login form[action="/login"]');
+const loginForm=document.querySelector('#user-login, .login form[action="/simulations"]');
 if (loginForm) bindUserLogin(loginForm);
 // The server-rendered profile form and the feed share this browser entry point.
 if (app) {

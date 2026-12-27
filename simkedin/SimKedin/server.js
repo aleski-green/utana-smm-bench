@@ -778,11 +778,11 @@ async function createPortal() {
   function loginForm(version) {
     const title=version?escape(version.name):'Administrator access';
     const context=hidden('simulation',version?.id||'');
-    return '<section class="card login"><h2>'+title+'</h2>'+form('/login',context+'<label>Username<input name="username" autocomplete="username" required autofocus></label><label>Password<input name="password" type="password" autocomplete="current-password" required></label>'+button('Sign in'))+'</section><a href="/login">All active simulations</a>'+(version?'<script type="module" src="/app.js"></script>':'');
+    return '<section class="card login"><h2>'+title+'</h2>'+form('/simulations',context+'<label>Username<input name="username" autocomplete="username" required autofocus></label><label>Password<input name="password" type="password" autocomplete="current-password" required></label>'+button('Sign in'))+'</section><a href="/simulations">All active simulations</a>'+(version?'<script type="module" src="/app.js"></script>':'');
   }
   function simulationList(res) {
-    const cards=index.versions.filter(v=>v.open).map(v=>'<article><a href="/login?simulation='+encodeURIComponent(v.id)+'">'+escape(v.name)+'</a></article>').join('');
-    page(res,'Active simulations','<section>'+(cards||'<p>No simulations are active.</p>')+'</section><a href="/login?admin=1">Administrator sign-in</a>');
+    const cards=index.versions.filter(v=>v.open).map(v=>'<article><a href="/simulations?simulation='+encodeURIComponent(v.id)+'">'+escape(v.name)+'</a></article>').join('');
+    page(res,'Active simulations','<section>'+(cards||'<p>No simulations are active.</p>')+'</section><a href="/simulations?admin=1">Administrator sign-in</a>');
   }
   function adminPage(res,session) {
     const rows=index.versions.map(v=>{
@@ -880,6 +880,10 @@ async function createPortal() {
     res.setHeader('Content-Security-Policy',"default-src 'self'; img-src 'self' data:; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
     const get=req.method==='GET';
     const post=req.method==='POST';
+    if (url==='/login' || url==='/login/') {
+      redirect(res,'/user_login');
+      return true;
+    }
     if (get && url==='/health') {res.end('ok');return true;}
     if (get && (url==='/style.css' || url==='/app.js')) return false;
     if (post) {
@@ -900,7 +904,12 @@ async function createPortal() {
       }
       return true;
     }
-    if (url==='/login' && get) {
+    if (get && url==='/simulations/') {
+      const {search}=new URL(req.url,'http://localhost');
+      redirect(res,'/simulations'+search);
+      return true;
+    }
+    if (url==='/simulations' && get) {
       const params=new URL(req.url,'http://localhost').searchParams;
       const version=lookup(params.get('simulation'));
       if(session) redirect(res,'/account');
@@ -909,7 +918,7 @@ async function createPortal() {
       else simulationList(res);
       return true;
     }
-    if ((url==='/login' || userLogin) && post) {
+    if ((url==='/simulations' || userLogin) && post) {
       const data=await fields(req);
       const wantsJSON=userLogin && req.headers.accept==='application/json';
       const version=userLogin && !data.simulation ? index.versions.find(v=>v.open) : lookup(data.simulation);
@@ -942,13 +951,13 @@ async function createPortal() {
     }
     if (!session) {
       if (!get || url.startsWith('/api/')) reject(401,'Sign in to continue.');
-      redirect(res,url!=='/' && publicFile(url)==='index.html'?'/user_login':'/login');return true;
+      redirect(res,url!=='/' && publicFile(url)==='index.html'?'/user_login':'/simulations');return true;
     }
     if (post && url==='/logout') {
       sessions.delete(token);
       const user=session.role==='user';
       res.setHeader('Set-Cookie',user?cookie('signed-out',ttl/1000):cookie('',0));
-      redirect(res,user?'/user_login':'/login');
+      redirect(res,user?'/user_login':'/simulations');
       return true;
     }
     if(session.role!=='admin' && !lookup(session.simulation)?.open){

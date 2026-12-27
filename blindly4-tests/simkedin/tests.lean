@@ -495,7 +495,7 @@ def emptyInboxBeforeWelcome : Journey Unit := do
 def rememberedUserLogin : Journey Unit := do
   let login := "/user_login"
   let welcome := "Welcome to SImKedIn a place for professional social interactions, jobs and projects"
-  visit login
+  visit "/login"
   see welcome 80
   assertRoute login
   fill "AXTextField" "Login" "user"

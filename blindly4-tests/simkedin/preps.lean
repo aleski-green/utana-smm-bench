@@ -368,7 +368,7 @@ def asParticipant (who : Participant) (journey : Journey Unit) : Journey Unit :=
 def testPassword := "blindly4-local-portal"
 
 def loginParticipant (who : Participant) : Journey Unit := asParticipant who do
-  visit "/login?simulation=default"
+  visit "/simulations?simulation=default"
   fill "AXTextField" "Username" (if who == .user then "user" else "simulant")
   key "tab"
   discard <| ax "paste" #["--text",testPassword]
@@ -433,7 +433,8 @@ def runBrowserCases (dir : FilePath) (base : String) (selected : List Test)
     ("credentials_enable_service",toJson false),("profile",Json.mkObj [("password_manager_enabled",toJson false)])]
   IO.FS.writeFile (userData/"Default"/"Preferences") prefs.compress
   let debugging := if loginOnly then #["--remote-debugging-port=0"] else #[]
-  let browser ← IO.Process.spawn {cmd := chrome, args := debugging ++ #["--user-data-dir=" ++ userData.toString,"--no-first-run","--no-default-browser-check","--disable-sync","--disable-background-networking","--force-renderer-accessibility","--window-size=1350,900",base ++ "/feed/"], stdout := .null, stderr := .null}
+  let startUrl := if loginOnly then "about:blank" else base ++ "/feed/"
+  let browser ← IO.Process.spawn {cmd := chrome, args := debugging ++ #["--user-data-dir=" ++ userData.toString,"--no-first-run","--no-default-browser-check","--disable-sync","--disable-background-networking","--force-renderer-accessibility","--window-size=1350,900",startUrl], stdout := .null, stderr := .null}
   try
     let s : Session := ⟨bin,toString browser.pid,base,dir⟩
     for _ in [:40] do
