@@ -1,7 +1,7 @@
 import Lean
 open Lean System
 
-/- Run from blindly4-tests/simkedin/ on macOS with Chrome, Node.js, Rust and Lean 4.
+/- Run from blindly4-tests/simkedin/ on macOS with Chrome, Node.js, Rust, Lean 4, GHC and Cabal.
    git -C ../.. submodule update --init --recursive
    ../blindly4/macos/build.sh
    build=$(mktemp -d) && lean -o "$build/preps.olean" preps.lean && LEAN_PATH="$build" lean --run tests.lean
@@ -373,7 +373,10 @@ def loginParticipant (who : Participant) : Journey Unit := asParticipant who do
   key "tab"
   discard <| ax "paste" #["--text",testPassword]
   press "Sign in"
-  if who == .simulant then see "Choose an NPC" else assertRoute (profile ++ "feed/")
+  if who == .simulant then see "Choose an NPC"
+  else
+    see "Me" 80
+    assertRoute (profile ++ "feed/")
 
 inductive LoginCheck | expireSession | signedOut
 
@@ -482,7 +485,14 @@ def runSelected (selected : List Test) (portal : Bool) (loginOnly := false) : IO
   let portalEnv := #[("SIMKEDIN_PORTAL",some (if portal then "1" else "0")),
     ("SIMKEDIN_ADMIN_PASSWORD",some testPassword),("SIMKEDIN_USER_PASSWORD",some testPassword),
     ("SIMKEDIN_SIMULANT_PASSWORD",some testPassword)]
-  let server <- IO.Process.spawn {cmd := "node", args := #["server.js"], cwd := some root, stdout := .piped, env := portalEnv ++ #[("PORT",some "0"),("SIMKEDIN_DATA_DIR",some dir.toString),("SIMKEDIN_CLOCK_FILE",some (dir / "timeMachine.toml").toString)]}
+  -- Cabal's script cache only watches the Haskell file.
+  let config <- IO.FS.readFile (FilePath.mk root / "server.toml")
+  let configFlag := s!"--ghc-options=-DSIM_CONFIG={hash config}"
+  let build <- IO.Process.output {cmd := "cabal", args := #["build",configFlag,"server.hs"], cwd := some root}
+  require (build.exitCode == 0) s!"Server build failed {build.stderr}"
+  let binary <- IO.Process.output {cmd := "cabal", args := #["list-bin","server.hs"], cwd := some root}
+  require (binary.exitCode == 0) s!"Cannot locate server {binary.stderr}"
+  let server <- IO.Process.spawn {cmd := binary.stdout.trimAscii.toString, cwd := some root, stdout := .piped, env := portalEnv ++ #[("PORT",some "0"),("SIMKEDIN_DATA_DIR",some dir.toString),("SIMKEDIN_CLOCK_FILE",some (dir / "timeMachine.toml").toString)]}
   try
     let banner <- server.stdout.getLine
     let addr := ((banner.splitOn "http://localhost:").getLast!).splitOn "/" |>.head!

@@ -1,7 +1,8 @@
 **
 !SimKedin/
 !SimKedin/app.js
-!SimKedin/server.js
+!SimKedin/server.hs
+!SimKedin/server.toml
 !SimKedin/index.html
 !SimKedin/style.css
 !SimKedin/timeMachine.toml
