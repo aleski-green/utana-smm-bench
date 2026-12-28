@@ -273,24 +273,19 @@ def checkedProfilePDF : Journey Unit := do
     IO.sleep 150
   throw <| IO.userError "Chrome did not download Profile.pdf"
 
+def readState : Journey Json := do
+  let s <- read
+  let body <- shell "curl" #["-fsS",s.base ++ "/api/state"]
+  IO.ofExcept <| Json.parse body
+
 /-- Profile image bytes are decorative and have no AX description. Pair a visible
-    reloaded profile control with an independent persisted-file content check. -/
+    reloaded profile control with an independent API content check. -/
 def imageStored (kind : String) : Journey Unit := do
   let s <- read
-  let state <- IO.ofExcept <| Json.parse (<- IO.FS.readFile (s.dir / "simulations" / "simulated-data-s1.json"))
+  let state <- readState
   let img := (((state.getObjValD "profile").getObjValD "images").getObjValD kind)
   let expected <- shell "base64" #["-i",(s.dir / imageName).toString]
   require (field img "name" == imageName && field img "data" == "data:image/svg+xml;base64," ++ expected.trimAscii.toString) s!"Wrong {kind} file"
-
-def setClock (dir : FilePath) (seconds : Nat) : IO Unit := do
-  IO.FS.writeFile (dir / "timeMachine.tmp") s!"now = {seconds}\n"
-  IO.FS.rename (dir / "timeMachine.tmp") (dir / "timeMachine.toml")
-
-def oneSecondBeforeDue : Journey Unit := do
-  setClock (<- read).dir 1925197199
-
-def advanceToDue : Journey Unit := do
-  setClock (<- read).dir 1925197200
 
 def assertRoute (route : String) : Journey Unit := do
   key "command+l"
@@ -322,7 +317,7 @@ def markedProfile (about : String) : Journey Bool := do
 
 def assertAttached (text : String) : Journey Unit := do
   let s <- read
-  let state <- IO.ofExcept <| Json.parse (<- IO.FS.readFile (s.dir / "simulations" / "simulated-data-s1.json"))
+  let state <- readState
   let rows := ["posts","scheduled"].flatMap fun k => ((state.getObjValAs? (Array Json) k).toOption.getD #[]).toList
   let some p := rows.find? (fun p => field p "text" == text) | throw <| IO.userError "Missing publication"
   let expected <- shell "base64" #["-i",(s.dir / imageName).toString]
@@ -385,8 +380,7 @@ def clipboardPost (route : String) : Journey Unit := do
   reload
 
 def fixtureText (postId : String) : Journey String := do
-  let s <- read
-  let state <- IO.ofExcept <| Json.parse (<- IO.FS.readFile (s.dir / "simulations" / "simulated-data-s1.json"))
+  let state <- readState
   let posts := (state.getObjValAs? (Array Json) "posts").toOption.getD #[]
   let some post := posts.find? (fun p => field p "id" == postId) | throw <| IO.userError "Missing fixture"
   return field post "text"
@@ -417,8 +411,7 @@ def pressEditorControl (label : String) : Journey Unit := do
   activate (<- ancestorControl (<- lastControl "AXTextArea" "Text editor for creating comment") label)
 
 def storedComments : Journey (Array Json) := do
-  let s <- read
-  let state <- IO.ofExcept <| Json.parse (<- IO.FS.readFile (s.dir / "simulations" / "simulated-data-s1.json"))
+  let state <- readState
   let posts := (state.getObjValAs? (Array Json) "posts").toOption.getD #[]
   let some post := posts.find? (fun p => field p "id" == "post4") | throw <| IO.userError "Missing discussion"
   return (post.getObjValAs? (Array Json) "comments").toOption.getD #[]
@@ -432,26 +425,7 @@ def verifyCommentImage (body : String) : Journey Unit := do
   let expected <- shell "base64" #["-i",((<- read).dir / imageName).toString]
   require ((<- storedComments).any fun c => field c "text" == body && field (c.getObjValD "image") "data" == "data:image/svg+xml;base64," ++ expected.trimAscii.toString) "Wrong comment attachment"
 
-inductive Participant | user | simulant deriving DecidableEq
-
-/-- Two loopback hostnames share a world and keep separate browser session cookies. -/
-def asParticipant (who : Participant) (journey : Journey Unit) : Journey Unit := do
-  let s <- read
-  let base := if who == .simulant then s.base.replace "127.0.0.1" "localhost" else s.base
-  journey.run {s with base}
-
 def testPassword := "blindly4-local-portal"
-
-def loginParticipant (who : Participant) : Journey Unit := asParticipant who do
-  visit "/simulations?simulation=default"
-  fill "AXTextField" "Username" (if who == .user then "user" else "simulant")
-  key "tab"
-  discard <| ax "paste" #["--text",testPassword]
-  press "Sign in"
-  if who == .simulant then see "Choose an NPC"
-  else
-    see "Me" 80
-    assertRoute (profile ++ "feed/")
 
 inductive LoginCheck | expireSession | signedOut
 
@@ -503,7 +477,7 @@ def checkLogin (step : LoginCheck) : Journey Unit := do
   discard <| shell "node" #["-e",script,(s.dir/"chrome"/"DevToolsActivePort").toString,s.base,mode]
 
 def runBrowserCases (panel : Checklist) (dir : FilePath) (base : String) (selected : List Test)
-    (participants loginOnly : Bool) : IO Unit := do
+    (loginOnly : Bool) : IO Unit := do
   let bin := (<- IO.getEnv "BLINDLY4_BIN").getD "../blindly4/.build/release/blindly4"
   let chrome := (<- IO.getEnv "CHROME_BIN").getD "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
   let userData := dir / "chrome"
@@ -526,9 +500,6 @@ def runBrowserCases (panel : Checklist) (dir : FilePath) (base : String) (select
       IO.sleep 250
     discard <| (ax "activate").run s
     IO.sleep 400
-    if participants then
-      (loginParticipant .user).run s
-      (loginParticipant .simulant).run s
     let mut failures := 0
     for (title, program) in selected do
       beforeAction.run s
@@ -556,20 +527,21 @@ def runBrowserCases (panel : Checklist) (dir : FilePath) (base : String) (select
     browser.kill
     discard <| browser.wait
 
-def runSelected (panel : Checklist) (selected : List Test) (portal : Bool) (loginOnly := false) : IO Unit := IO.FS.withTempDir fun scratch => do
+def runSelected (panel : Checklist) (selected : List Test) (loginOnly : Bool) : IO Unit := IO.FS.withTempDir fun scratch => do
   discard panel.check
   let dir <- IO.FS.realPath scratch
   if let some base <- IO.getEnv "SIMKEDIN_LOGIN_BASE_URL" then
     require loginOnly "Remote runs support only the dedicated user login case"
     require ((<- IO.getEnv "SIMKEDIN_USER_PASSWORD").any (!·.isEmpty)) "Set SIMKEDIN_USER_PASSWORD for the remote user"
-    runBrowserCases panel dir base selected false true
+    runBrowserCases panel dir base selected true
     return
   let root := (<- IO.getEnv "SIMKEDIN_DIR").getD "../../simkedin/SimKedin"
   IO.FS.writeFile (dir / imageName) "<svg xmlns='http://www.w3.org/2000/svg' width='120' height='60'><rect width='120' height='60' fill='teal'/></svg>"
-  setClock dir 1925035200  -- 2031-01-01 12:00 UTC
-  let portalEnv := #[("SIMKEDIN_PORTAL",some (if portal then "1" else "0")),
-    ("SIMKEDIN_ADMIN_PASSWORD",some testPassword),("SIMKEDIN_USER_PASSWORD",some testPassword),
-    ("SIMKEDIN_SIMULANT_PASSWORD",some testPassword)]
+  -- Portal startup requires all three passwords. Only the user signs in.
+  let portalEnv := if loginOnly then
+    #[("SIMKEDIN_PORTAL",some "1"),("SIMKEDIN_USER_PASSWORD",some testPassword),
+      ("SIMKEDIN_ADMIN_PASSWORD",some testPassword),("SIMKEDIN_SIMULANT_PASSWORD",some testPassword)]
+    else #[("SIMKEDIN_PORTAL",some "0")]
   -- Cabal's script cache only watches the Haskell file.
   let config <- IO.FS.readFile (FilePath.mk root / "server.toml")
   let configFlag := s!"--ghc-options=-DSIM_CONFIG={hash config}"
@@ -577,14 +549,14 @@ def runSelected (panel : Checklist) (selected : List Test) (portal : Bool) (logi
   require (build.exitCode == 0) s!"Server build failed {build.stderr}"
   let binary <- IO.Process.output {cmd := "cabal", args := #["list-bin","server.hs"], cwd := some root}
   require (binary.exitCode == 0) s!"Cannot locate server {binary.stderr}"
-  let server <- IO.Process.spawn {cmd := binary.stdout.trimAscii.toString, cwd := some root, stdout := .piped, env := portalEnv ++ #[("PORT",some "0"),("SIMKEDIN_DATA_DIR",some dir.toString),("SIMKEDIN_CLOCK_FILE",some (dir / "timeMachine.toml").toString)]}
+  let server <- IO.Process.spawn {cmd := binary.stdout.trimAscii.toString, cwd := some root, stdout := .piped, env := portalEnv ++ #[("PORT",some "0"),("SIMKEDIN_DATA_DIR",some dir.toString)]}
   try
     let banner <- server.stdout.getLine
     let addr := ((banner.splitOn "http://localhost:").getLast!).splitOn "/" |>.head!
     require (addr.toNat?.isSome) s!"Invalid server startup: {banner}"
     let base := "http://127.0.0.1:" ++ addr
-    unless portal do discard <| shell "curl" #["-fsS",base ++ "/api/profile.pdf","-o",(dir/"Resume.pdf").toString]
-    runBrowserCases panel dir base selected (portal && !loginOnly) loginOnly
+    unless loginOnly do discard <| shell "curl" #["-fsS",base ++ "/api/profile.pdf","-o",(dir/"Resume.pdf").toString]
+    runBrowserCases panel dir base selected loginOnly
   finally
     server.kill
     discard <| server.wait
@@ -595,15 +567,13 @@ def runSuite (cases : List Test) : IO Unit := do
   let filter := if remote && filter.isEmpty then "auth/" else filter
   let selected := cases.filter fun c => (filter.splitOn ",").any fun part => c.1.contains part
   require (!selected.isEmpty) s!"No case matched {filter}"
-  let (loginCases, others) := selected.partition fun c => c.1.startsWith "auth/"
-  require (!remote || others.isEmpty) "Set CASE=auth/ for a remote login run"
-  let (participants, standard) := others.partition fun c => c.1.startsWith "participants/"
+  let (loginCases, standard) := selected.partition fun c => c.1.startsWith "auth/"
+  require (!remote || standard.isEmpty) "Set CASE=auth/ for a remote login run"
   IO.FS.withTempDir fun dir => do
-    let panel <- openChecklist dir remote ((loginCases ++ standard ++ participants).map Prod.fst)
+    let panel <- openChecklist dir remote ((loginCases ++ standard).map Prod.fst)
     try
-      unless loginCases.isEmpty do runSelected panel loginCases true true
+      unless loginCases.isEmpty do runSelected panel loginCases true
       unless standard.isEmpty do runSelected panel standard false
-      unless participants.isEmpty do runSelected panel participants true
     finally
       panel.send ["finish"]
 

@@ -1,3 +1,0 @@
-# Use the server's current time, or set an integer Unix timestamp to freeze the clock.
-# Edits take effect on the next request.
-now = "realtime"

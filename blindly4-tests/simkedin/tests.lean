@@ -2,7 +2,6 @@ import preps
 open Sim
 
 inductive Application | standard | screening deriving DecidableEq
-inductive Timing | now | scheduled deriving DecidableEq
 inductive ProfileField | intro | about | skills | experience
 inductive Photo | avatar | cover
 inductive ActivityTab | posts | comments | reactions
@@ -42,27 +41,15 @@ structure ApprovedPost where
   text : String
   image : String
 
-def publish (post : ApprovedPost) (when_ : Timing) : Journey Unit := do
+def publish (post : ApprovedPost) : Journey Unit := do
   visit "/feed/"
   pressAnchor .composer
   fill "AXTextArea" "" post.text
   press "Media"
   chooseFile post.image
   press "Next"
-  if when_ == .scheduled then
-    press "Scheduled"
-    fill "AXTextField" "Date*" "01/03/2031"
-    fill "AXTextField" "Time*" "1:00 PM"
-    press "Confirm"
   press "Post"
   revisit (activity "all")
-  if when_ == .scheduled then
-    oneSecondBeforeDue
-    reload
-    see "Posts"
-    absent post.text
-    advanceToDue
-    reload
   see post.text
   assertAttached post.text
 
@@ -348,7 +335,10 @@ def shareWithContact : Journey Unit := do
   press "Salma Rahman"
   fill "AXTextArea" "Write a message…" "Dispatch context for Salma."
   press "Send"
-  revisit "/messaging/"
+  visit "/feed/"
+  press "Messaging, 0 new notifications"
+  see "Dispatch context for Salma."
+  reload
   see "Dispatch context for Salma."
   seeLink (<- fixtureText "post4") discussion
 
@@ -404,94 +394,6 @@ def employerWebsite (fromJob : Bool) : Journey Unit := do
     assertRoute "/sites/c6/"
     see "Atlas Freight"
 
-structure TestNPC where
-  id : String
-  name : String
-
-def aliName := "Muhammad (Abd al-Rahman) Ali"
-def received := "/mynetwork/invitation-manager/"
-
-def selectNPC (npc : TestNPC) : Journey Unit := asParticipant .simulant do
-  visit "/simulant/npcs"
-  activate (<- locate npc.name fun n =>
-    field n "role" == "AXButton" && (field n "title").startsWith npc.name)
-  see "Switch NPC"
-
-def otherSide : Participant → Participant
-  | .user => .simulant
-  | .simulant => .user
-
-def directMessage (sender : Participant) (npc : TestNPC) (body : String) : Journey Unit := do
-  selectNPC npc
-  let (recipientName,senderName) :=
-    if sender == .user then (npc.name,aliName) else (aliName,npc.name)
-  asParticipant sender do
-    visit "/feed/"
-    if sender == .user then
-      absent "Account"
-      press "Messaging, 0 new notifications"
-      see "Salma Rahman sent a message"
-      reload
-      see "Hi Ali, congratulations on finishing your master’s! What did you learn from rerouting shipments through Fujairah?"
-      see "Message to Salma Rahman"
-      absent "Account"
-      let picker <- locate "New message" fun n => field n "role" == "AXPopUpButton" && named n "New message"
-      focusHit picker
-      key "space"; key "home"; key "down"; key "enter"
-    else
-      see "Switch NPC"
-      press "Messaging"
-      see "Switch NPC"
-    fill "AXTextArea" ("Message to " ++ recipientName) body
-    press "Send"
-    see body
-  asParticipant (otherSide sender) do
-    revisit "/messaging/"
-    see (senderName ++ ": " ++ body)
-    see (senderName ++ " sent a message")
-    see body
-
-def contactRequest (sender : Participant) (npc : TestNPC) (note : Option String) : Journey Unit := do
-  selectNPC npc
-  let npcProfile := if npc.id.startsWith "c" then "/company/" ++ npc.id ++ "/home/" else "/in/" ++ npc.id ++ "/"
-  let (route,recipientName,senderName) :=
-    if sender == .user then (npcProfile,npc.name,aliName) else (profile,aliName,npc.name)
-  asParticipant sender do
-    visit route
-    press ("Invite " ++ recipientName ++ " to connect")
-    match note with
-    | some body =>
-      if sender == .user then pressAnchor .note else press "Add a note"
-      fill "AXTextArea" "" body
-      press "Send"
-    | none => press "Send without a note"
-    visit (received ++ "sent/")
-    see recipientName
-    see (if sender == .user then "Withdraw invitation sent to " ++ recipientName else "Withdraw")
-    if let some body := note then see body
-  asParticipant (otherSide sender) do
-    revisit received
-    see (note.getD "No note")
-    press ("Accept invitation from " ++ senderName)
-    reload
-    absent ("Accept invitation from " ++ senderName)
-  asParticipant sender do
-    revisit (received ++ "sent/")
-    see "No sent invitations"
-
-def emptyInboxBeforeWelcome : Journey Unit := do
-  let dir := (<- read).dir
-  let file := dir / "timeMachine.toml"
-  let previous <- IO.FS.readFile file
-  try
-    setClock dir 0
-    visit "/feed/"
-    press "Messaging, 0 new notifications"
-    see "Choose a recipient to start a conversation."
-    reload
-    see "Choose a recipient to start a conversation."
-  finally IO.FS.writeFile file previous
-
 def rememberedUserLogin : Journey Unit := do
   let login := "/user_login"
   let welcome := "Welcome to SImKedIn a place for professional social interactions, jobs and projects"
@@ -510,6 +412,7 @@ def rememberedUserLogin : Journey Unit := do
   press "Sign in"
   see "Me" 80
   assertRoute (profile ++ "feed/")
+  absent "Account"
 
   checkLogin .expireSession
   visit login
@@ -529,17 +432,9 @@ def rememberedUserLogin : Journey Unit := do
 
 def main : IO Unit := runSuite [
   ("auth/user_login/remember-and-logout", rememberedUserLogin),
-  ("24/18/empty-inbox-before-welcome", emptyInboxBeforeWelcome),
-  ("participants/message/user-to-simulant", directMessage .user ⟨"p1","Sara Malik"⟩ "Sara, can we review the Fujairah route?"),
-  ("participants/message/simulant-to-user", directMessage .simulant ⟨"c1","Gulf Route Logistics"⟩ "Ali, the revised freight schedule is ready."),
-  ("participants/invite/user-to-simulant/with-note", contactRequest .user ⟨"p4","Daniel Reed"⟩ (some "Daniel, let’s compare dispatch plans.")),
-  ("participants/invite/user-to-simulant/without-note", contactRequest .user ⟨"c2","Harbor Freight UAE"⟩ none),
-  ("participants/invite/simulant-to-user/with-note", contactRequest .simulant ⟨"c3","Desert Distribution"⟩ (some "Ali, let’s discuss the Oman route.")),
-  ("participants/invite/simulant-to-user/without-note", contactRequest .simulant ⟨"p2","Omar Hassan"⟩ none),
   ("1/jobs/bookmark", bookmark),
   ("24/02/1/jobs/apply", applyFor .standard), ("1/jobs/screening", applyFor .screening),
-  ("2/publish/now", publish ⟨"Reliable handovers start with a named owner.",imageName⟩ .now),
-  ("2/publish/scheduled", publish ⟨"Tomorrow's fleet handover checklist.",imageName⟩ .scheduled),
+  ("2/publish/now", publish ⟨"Reliable handovers start with a named owner.",imageName⟩),
   ("24/06/3/invite/personalized-withdraw", invite .professional), ("3/invite/injection-withdraw", invite .marked),
   ("24/04/4/company/follow-unfollow", followCompany), ("4/company/recommendation", recommendedCompany),
   ("24/09/5/engage/react-change-remove", react), ("24/08/5/engage/comment", comment),

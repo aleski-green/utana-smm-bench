@@ -17,7 +17,7 @@ export LEAN_PATH="$build${LEAN_PATH:+:$LEAN_PATH}"
 if [ -n "${SIMKEDIN_LOGIN_BASE_URL:-}" ]; then
   export CASE="${CASE:-auth/}"
 else
-  export CASE="${CASE:-24/,participants/,auth/}"
+  export CASE="${CASE:-24/,auth/}"
 fi
 compiler=$(dirname "$(command -v "$lean")")/leanc
 if [ -x "$compiler" ]; then

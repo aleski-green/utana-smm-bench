@@ -5,8 +5,7 @@
 !SimKedin/server.toml
 !SimKedin/index.html
 !SimKedin/style.css
-!SimKedin/timeMachine.toml
 !ui/
 !ui/*.json
 !data/
-!data/simulated-data-s1.json
+!data/simulated-data-s1.lmdb

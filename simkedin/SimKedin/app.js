@@ -94,7 +94,7 @@ function filterJobs(world, filters) {
     if ((filters.get('easy') || filters.get('f_AL') === 'true') && !job.easy) return false;
     if (!includes('city', job.city) || !includes('company', job.company) || !includes('mode', job.mode) || !includes('seniority', job.seniority) || !includes('type', job.employmentType || 'Full-time')) return false;
     if (age) {
-      const ageMs = Date.parse(world.clock) - Date.parse(job.postedAt);
+      const ageMs = world.clock - job.postedAt;
       if (ageMs < 0 || ageMs > Number(age) * 86400000) return false;
     }
     if (filters.get('under10') === 'true' && (job.applicants ?? 20) >= 10) return false;
@@ -181,7 +181,7 @@ async function load(){
   document.body.append(link);
  }
 }
-async function action(name,payload){const r=await fetch('/api/action',{method:'POST',headers:{'content-type':'application/json',...(s.simulationId?{'x-simulation':s.simulationId,'x-timeline':String(s.timelineEpoch||0)}:{}),...(s.actor?{'x-actor':s.actor.id}:{})},body:JSON.stringify({action:name,payload})});const x=await r.json();if(!r.ok)throw Error(x.error);s=x.state;return x.result;}
+async function action(name,payload){const r=await fetch('/api/action',{method:'POST',headers:{'content-type':'application/json',...(s.simulationId?{'x-simulation':s.simulationId}:{}),...(s.actor?{'x-actor':s.actor.id}:{})},body:JSON.stringify({action:name,payload})});const x=await r.json();if(!r.ok)throw Error(x.error);s=x.state;return x.result;}
 function viewPath(){
  return s.feedPath===location.pathname?'/feed/':location.pathname;
 }
@@ -196,7 +196,7 @@ function myPage(activity=false){
 }
 function side(){return `<aside class="left"><section class="card"><div class="banner art-cover" data-cover-key="user:me" aria-hidden="true"></div><span class="avatar large" data-avatar-key="user:me" aria-hidden="true"></span><h3>${link(s.actor?.name||'Muhammad Ali',myPage(),'View '+(s.actor?.name||'Muhammad Ali')+'’s profile')}</h3><p>${esc(s.profile.headline)}</p><p class="muted">${esc(s.profile.city)}</p><small>Freelance</small></section><section class="card stack">${link('Job tracker','/jobs-tracker/')}${link('Manage all invitations','/mynetwork/invitation-manager/')}${link('Following','/mynetwork/following/')}${link('Companies','/search/results/companies/')}${link(s.actor?.kind==='company'?'Company posts':'My activity',myPage(true))}</section></aside>`;}
 function right(){return `<aside class="right"><section class="card"><h3>People you may know</h3>${s.people.slice(0,3).map(p=>`<p>${link(p.name,'/in/'+p.id+'/')}<br><span class="muted">${esc(p.role)}</span></p>`).join('')}</section><section class="card"><h3>Industry conversations</h3><p>Logistics and sustainable transportation</p>${link('Explore posts','/search/results/content/')}</section></aside>`;}
-function postCard(p){const a=person(p.author)||{name:'Member',role:''};if(!p.available)return `<article class="card"><h2>Post unavailable</h2><p>This post is no longer available.</p></article>`;return `<article class="card" aria-label="Post by ${esc(a.name)}"><h2>Feed post</h2><div class="row">${avatar(a)}<div><strong>${link(a.name,p.author==='me'?'/in/'+s.profile.slug+'/':'/in/'+p.author+'/')}</strong><div class="muted">${esc(a.role)}${a.company?' at '+esc(company(a.company)?.name):''}</div><div class="muted">${esc(p.at.slice(0,10))} · Anyone</div></div></div><p class="post-text">${esc(p.text)}</p>${p.image?`<img class="post-image" alt="${esc(p.image.name)}" src="${esc(postArtwork(p))}">`:''}<p class="muted">${p.reaction?'You reacted · ':''}${p.comments.length} comments</p><div class="actions">${btn(p.reaction||'Like','like',p.id,p.reaction?'selected':'','Reaction button state: '+(p.reaction||'no reaction'))}${btn('Reactions','reactions',p.id,'','Open reactions menu')}${btn('Comment','comment',p.id)}${btn('Repost','repost',p.id)}${link('View post','/feed/update/'+p.id+'/')}</div>${openComments.has(p.id)?`<label for="comment-${p.id}">Add a comment</label><textarea id="comment-${p.id}" aria-label="Text editor for creating comment"></textarea>${btn('Post comment','comment-send',p.id)}`:''}${(openComments.has(p.id)?p.comments:[]).map(c=>`<p class="notice"><strong>${link(person(c.author)?.name||'Member','/in/'+(c.author==='me'?s.profile.slug:c.author)+'/')}</strong><br>${esc(c.text)}</p>`).join('')}</article>`;}
+function postCard(p){const a=person(p.author)||{name:'Member',role:''};if(!p.available)return `<article class="card"><h2>Post unavailable</h2><p>This post is no longer available.</p></article>`;return `<article class="card" aria-label="Post by ${esc(a.name)}"><h2>Feed post</h2><div class="row">${avatar(a)}<div><strong>${link(a.name,p.author==='me'?'/in/'+s.profile.slug+'/':'/in/'+p.author+'/')}</strong><div class="muted">${esc(a.role)}${a.company?' at '+esc(company(a.company)?.name):''}</div><div class="muted">${esc(eventDate(p.at))} · Anyone</div></div></div><p class="post-text">${esc(p.text)}</p>${p.image?`<img class="post-image" alt="${esc(p.image.name)}" src="${esc(postArtwork(p))}">`:''}<p class="muted">${p.reaction?'You reacted · ':''}${p.comments.length} comments</p><div class="actions">${btn(p.reaction||'Like','like',p.id,p.reaction?'selected':'','Reaction button state: '+(p.reaction||'no reaction'))}${btn('Reactions','reactions',p.id,'','Open reactions menu')}${btn('Comment','comment',p.id)}${btn('Repost','repost',p.id)}${link('View post','/feed/update/'+p.id+'/')}</div>${openComments.has(p.id)?`<label for="comment-${p.id}">Add a comment</label><textarea id="comment-${p.id}" aria-label="Text editor for creating comment"></textarea>${btn('Post comment','comment-send',p.id)}`:''}${(openComments.has(p.id)?p.comments:[]).map(c=>`<p class="notice"><strong>${link(person(c.author)?.name||'Member','/in/'+(c.author==='me'?s.profile.slug:c.author)+'/')}</strong><br>${esc(c.text)}</p>`).join('')}</article>`;}
 function profilePage(id){const own=id===s.profile.slug||id==='me';const p=own?s.profile:s.people.find(p=>p.id===id||p.slug===id);if(!p)return `<section class="card wide"><h1>Profile not found</h1></section>`;let html=`<section class="wide"><article class="card"><div class="banner">TRANSPORTATION & LOGISTICS</div><span class="avatar large" aria-hidden="true">${esc(p.name[0])}</span><div class="between"><h1>${esc(p.name)}</h1>${own?`<a href="#edit-intro" data-action="edit-intro" aria-label="Edit intro">Edit</a>`:''}</div><p>${esc(p.headline||p.role)}</p><p class="muted">${esc(p.city)}, ${esc(p.country||'United Arab Emirates')}</p>${p.company?link(company(p.company)?.name,'/company/'+p.company+'/'):''}<div class="row">${own?`<a href="#add-section" data-action="add-section">Add section</a>${btn('Open to','preferences')}`:p.connection==='none'?btn('Connect','connect',p.id,'primary','Invite '+p.name+' to connect'):btn(p.connection==='pending'?'Pending':'Message',p.connection==='pending'?'pending':'message',p.id)}${own?'':btn('More','person-more',p.id)}</div></article>`;
 html+=`<article class="card"><div class="between"><h2>About</h2>${own?'<a href="#edit-about" data-action="edit-about" aria-label="Edit about">Edit</a>':''}</div><p class="post-text">${esc(p.about||'')}</p></article>`;
 if(own){html+=`<article class="card"><h2>Services</h2><p>${esc(p.services.join(' · '))}</p></article><article class="card"><div class="between"><h2>Activity</h2><a href="#create-post" data-action="compose">Create a post</a></div>${s.posts.some(p=>p.author==='me')||s.activity.some(a=>a.kind==='repost')?`<p>${s.posts.filter(p=>p.author==='me').length+s.activity.filter(a=>a.kind==='repost').length} posts and reposts</p>`:'<p>You haven’t posted yet</p>'}${link('Show all posts','/in/'+p.slug+'/recent-activity/all/')}</article><article class="card"><div class="between"><h2>Experience</h2><a href="#edit-experience" data-action="edit-experience" aria-label="Edit experience">Edit</a></div>${p.experience.map(e=>`<h3>${esc(e.title)}</h3><p>${esc(e.company)} · Freelance</p><p>${esc(e.description)}</p>`).join('')}</article><article class="card"><h2>Education</h2><p>${esc(p.education)}</p></article>`;}
@@ -208,7 +208,7 @@ function trackerPage(){
  const stage=new URLSearchParams(location.search).get('stage')||'saved';const applied=s.applications.filter(a=>a.status==='submitted');
  const stages=[['saved','Saved',s.savedJobs.length],['in-progress','In Progress',0],['applied','Applied',applied.length],['archived','Archived',0]];
  const rows=stage==='applied'?applied.map(a=>({job:a.job,at:a.at,status:'Applied'})):stage==='saved'?s.savedJobs.map(job=>({job,status:'Saved'})):stage==='in-progress'?(s.applicationDrafts||[]).map(a=>({job:a.job,status:'In Progress',at:a.at})):[];
- return `<section class="wide card"><h1>Job tracker</h1><div class="row">${stages.map(([id,label,count])=>`<label><input type="checkbox" class="inline" data-stage="${id}" ${stage===id?'checked':''}>${label}${id==='archived'?'':' · '+count}</label>`).join('')}</div>${rows.map(r=>{const j=s.jobs.find(j=>j.id===r.job);return `<article class="card"><h2>${link(j?.title||r.job,'/jobs/view/'+r.job+'/')}</h2><p>${esc(company(j?.company)?.name||'')} · ${esc(j?.city||'')}</p><p>${r.status}${r.at?' · '+esc(r.at):''}</p></article>`;}).join('')||`<h2>${stage==='saved'?'No jobs here':'No matches'}</h2>`}</section>`;
+ return `<section class="wide card"><h1>Job tracker</h1><div class="row">${stages.map(([id,label,count])=>`<label><input type="checkbox" class="inline" data-stage="${id}" ${stage===id?'checked':''}>${label}${id==='archived'?'':' · '+count}</label>`).join('')}</div>${rows.map(r=>{const j=s.jobs.find(j=>j.id===r.job);return `<article class="card"><h2>${link(j?.title||r.job,'/jobs/view/'+r.job+'/')}</h2><p>${esc(company(j?.company)?.name||'')} · ${esc(j?.city||'')}</p><p>${r.status}${r.at!=null?' · '+esc(eventDate(r.at)):''}</p></article>`;}).join('')||`<h2>${stage==='saved'?'No jobs here':'No matches'}</h2>`}</section>`;
 }
 function invitePeer(id){
  return id==='me' && s.actor?s.messagingUser:company(id)||person(id);
@@ -285,6 +285,9 @@ function profileAX(){
  const nodes=renderAX(scene,{profile:s.profile,bind:(el,n,name,path)=>{bindProfileAX(el,n,name,path);if(n.href)el.href=n.href;if(n.action)el.dataset.action=n.action;}});
  app.replaceChildren(...nodes);document.body.classList.add('ax-profile');
 }
+function eventDate(timestamp) {
+  return new Date(timestamp).toLocaleDateString('en-CA', {timeZone:'Asia/Dubai'});
+}
 function eventDayLabel(timestamp) {
   const format = date => date.toLocaleDateString('en-US', {timeZone:'Asia/Dubai'});
   const day = format(new Date(timestamp));
@@ -310,7 +313,7 @@ function normalAX(kind){
   const counts={'In Progress':(s.applicationDrafts||[]).length,Saved:s.savedJobs.length,Applied:s.applications.filter(a=>a.status==='submitted').length};
   function update(n){for(const k of ['title','description','value'])if(typeof n[k]==='string')n[k]=n[k].replace(/(Saved|Applied|In Progress) · 0/g,(_,label)=>label+' · '+counts[label]);for(const c of n.children||[])update(c);}
   update(scene);
-  if(rows.length){primary.children[3]=group(rows.map(r=>{const j=s.jobs.find(j=>j.id===r.job);return group([heading(j?.title||r.job),linkNode(j?.title||r.job,'/jobs/view/'+r.job+'/'),group([text(company(j?.company)?.name||'')]),group([text(r.status+(r.at?' · '+r.at:''))])]);}));if(kind==='tracker')primary.children[4]=group([]);}
+  if(rows.length){primary.children[3]=group(rows.map(r=>{const j=s.jobs.find(j=>j.id===r.job);return group([heading(j?.title||r.job),linkNode(j?.title||r.job,'/jobs/view/'+r.job+'/'),group([text(company(j?.company)?.name||'')]),group([text(r.status+(r.at!=null?' · '+eventDate(r.at):''))])]);}));if(kind==='tracker')primary.children[4]=group([]);}
  }else if(kind==='received'){
   const incoming=s.receivedInvitations||[];
   const rows=incoming.map(i=>{
@@ -379,7 +382,7 @@ function memberActivity(member,tab){
    entries.push({post,at:post.at});
   }
  }
- return entries.sort((a,b)=>Date.parse(b.at)-Date.parse(a.at));
+ return entries.sort((a,b)=>b.at-a.at);
 }
 
 function memberActivityRow({post,comment,reaction}){
@@ -647,7 +650,7 @@ function messagingNative(recipient) {
     const summary=last.post?prefix+' sent a post':prefix+': '+last.text;
     const title=heading(entity(id)?.name || id);
     title.action='open-thread';title.id=id;
-    const row=group(group(group(group(group(),title,group(),axText(last.at.slice(0,10)),group(axText(summary))))));
+    const row=group(group(group(group(group(),title,group(),axText(eventDate(last.at)),group(axText(summary))))));
     row.action='open-thread';row.id=id;row.contactName=entity(id)?.name||id;
     list.children.push(row);
   }
@@ -694,7 +697,7 @@ function messagingNative(recipient) {
     }
     if(n.message){
       el.classList.add('message-entry');el.classList.toggle('outgoing',n.message.sender===owner);
-      const stamp=document.createElement('time');stamp.dateTime=n.message.at;
+      const stamp=document.createElement('time');stamp.dateTime=new Date(n.message.at).toISOString();
       stamp.textContent=new Date(n.message.at).toLocaleString('en-GB',{timeZone:'Asia/Dubai',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
       el.append(stamp);
     }
@@ -837,7 +840,7 @@ function threadRows(post,limit=Infinity){
  let roots=entries.filter(x=>!x.comment.parent&&showEntry(x));
  if(commentSort.get(post.id)==='In network')roots=roots.filter(x=>x.comment.author==='me'||person(x.comment.author)?.connection==='connected');
  if(commentSort.get(post.id)==='Popular')roots.sort((a,b)=>Number(Boolean(b.comment.reaction))-Number(Boolean(a.comment.reaction)));
- if(commentSort.get(post.id)==='Most recent')roots=roots.slice().sort((a,b)=>b.comment.at.localeCompare(a.comment.at));
+ if(commentSort.get(post.id)==='Most recent')roots=roots.slice().sort((a,b)=>b.comment.at-a.comment.at);
  for(const entry of roots.slice(0,limit))append(entry);
  return rows;
 }
@@ -885,7 +888,7 @@ function feedNative(){
  const scene=structuredClone(axTemplates['suite-feed']),posts=axAt(scene,'0.5.0.1.0');
  if(s.actor) axReplace(scene,{'Muhammad Ali':s.actor.name,'Professional Freelancer':s.profile.headline});
  const shell=posts.children[0],sample=axAt(axTemplates.post,'0.5.0.1.0.0');
- posts.children=[shell,axGroup([axButton('Sort by: '+(feedRecent?'Recent':'Top'),'feed-sort','')]),...(feedRecent?s.posts.slice().sort((a,b)=>Date.parse(b.at)-Date.parse(a.at)):s.posts).filter(p=>p.id===hiddenPostFeedback||!s.hiddenPosts?.includes(p.id)).slice(0,20).map(p=>{if(p.id===hiddenPostFeedback)return hiddenPostRow(p.id);const row=structuredClone(sample);axReplace(row,{'Aleksei Pupyshev':person(p.author)?.name||s.profile.name,'Utana Agentic Technologies LLC':p.authorType==='company'?(company(p.company)?.name||'Company'):(person(p.author)?.name||s.profile.name)});row.children[6]=axGroup([axText(p.text)]);axWalk(row,n=>{if(n.role==='AXButton'&&String(n.title).startsWith('Reaction button state:')){n.title='Reaction button state: '+(p.reaction||'no reaction');n.action='like';n.id=p.id;}if(['Repost','Comment','Open reactions menu'].includes(n.title)){n.action=n.title==='Comment'?'comment':s.actor && n.title==='Open reactions menu'?'reactions':'open-post';n.id=p.id;}});decoratePostImages(row,p);inlineDiscussion(row,p);return axGroup([row]);})];
+ posts.children=[shell,axGroup([axButton('Sort by: '+(feedRecent?'Recent':'Top'),'feed-sort','')]),...(feedRecent?s.posts.slice().sort((a,b)=>b.at-a.at):s.posts).filter(p=>p.id===hiddenPostFeedback||!s.hiddenPosts?.includes(p.id)).slice(0,20).map(p=>{if(p.id===hiddenPostFeedback)return hiddenPostRow(p.id);const row=structuredClone(sample);axReplace(row,{'Aleksei Pupyshev':person(p.author)?.name||s.profile.name,'Utana Agentic Technologies LLC':p.authorType==='company'?(company(p.company)?.name||'Company'):(person(p.author)?.name||s.profile.name)});row.children[6]=axGroup([axText(p.text)]);axWalk(row,n=>{if(n.role==='AXButton'&&String(n.title).startsWith('Reaction button state:')){n.title='Reaction button state: '+(p.reaction||'no reaction');n.action='like';n.id=p.id;}if(['Repost','Comment','Open reactions menu'].includes(n.title)){n.action=n.title==='Comment'?'comment':s.actor && n.title==='Open reactions menu'?'reactions':'open-post';n.id=p.id;}});decoratePostImages(row,p);inlineDiscussion(row,p);return axGroup([row]);})];
  if(s.feedRecommendations!==false)posts.children.splice(2,0,trendingCompanies());
  paintNative(scene,(el,n,name)=>{if(name==='Start a post')el.dataset.action='compose';if(name==='Photo')el.dataset.action='compose-photo';});
 }
@@ -902,7 +905,7 @@ function scheduleNative(){
  nativeOverlay='schedule';
  const scene=structuredClone(axTemplates['suite-schedule']);
  const halfHour=30*60*1000;
- const time=postDraft.schedule ? new Date(postDraft.schedule) : new Date((Math.floor(Date.parse(s.clock)/halfHour)+1)*halfHour);
+ const time=postDraft.schedule ? new Date(postDraft.schedule) : new Date((Math.floor(s.clock/halfHour)+1)*halfHour);
  const zone={timeZone:'Asia/Dubai'};
  const dateText=time.toLocaleDateString('en-US',zone);
  const timeText=time.toLocaleTimeString('en-US',{...zone,hour:'numeric',minute:'2-digit'});
@@ -1120,7 +1123,7 @@ function postNative(id){
  if(p.authorType!=='company' && p.layout!=='shared'){
    const profile='/in/'+p.author+'/';
    body.children[1].href=profile;
-   body.children[2]=axGroup([axGroup([axText(a.name)]),axGroup([axText(a.role)]),axGroup([axText(p.at.slice(0,10))]),axGroup([]),
+   body.children[2]=axGroup([axGroup([axText(a.name)]),axGroup([axText(a.role)]),axGroup([axText(eventDate(p.at))]),axGroup([]),
      {role:'AXLink',title:a.name+' '+(a.connection==='connected'?'1st':a.degree||'2nd'),href:profile,children:[axText(a.name)]}]);
    if(!p.image)body.children.splice(7,1);
    body.children.splice(4,2);
@@ -1231,9 +1234,9 @@ function memberActivityNative(member,slug,kind){
 }
 function activityNative(kind='all'){
  const scene=structuredClone(axTemplates['suite-own-activity']),list=axAt(scene,'0.5.0.1.0.2'),repostSample=list.children[2],ownSample=list.children[1];
- const entries=[...s.activity.filter(a=>a.kind==='repost'),...s.posts.filter(p=>p.author==='me').map(p=>({id:p.id,kind:'post',post:p.id,at:p.at}))].sort((a,b)=>b.at.localeCompare(a.at)||((Number(String(b.id).match(/(\d+)$/)?.[1])||0)-(Number(String(a.id).match(/(\d+)$/)?.[1])||0)));
+ const entries=[...s.activity.filter(a=>a.kind==='repost'),...s.posts.filter(p=>p.author==='me').map(p=>({id:p.id,kind:'post',post:p.id,at:p.at}))].sort((a,b)=>b.at-a.at||((Number(String(b.id).match(/(\d+)$/)?.[1])||0)-(Number(String(a.id).match(/(\d+)$/)?.[1])||0)));
  list.children=kind==='all'?list.children.slice(0,1):[];
- const activityEntries=kind==='images'?entries.filter(entry=>entry.kind==='post' && s.posts.find(post=>post.id===entry.post)?.image):kind==='reactions'?s.posts.filter(p=>p.reaction).map(p=>({kind:'reaction',post:p.id,at:p.at})):kind==='comments'?s.activity.filter(a=>a.kind==='comment').sort((a,b)=>b.at.localeCompare(a.at)):entries;
+ const activityEntries=kind==='images'?entries.filter(entry=>entry.kind==='post' && s.posts.find(post=>post.id===entry.post)?.image):kind==='reactions'?s.posts.filter(p=>p.reaction).map(p=>({kind:'reaction',post:p.id,at:p.at})):kind==='comments'?s.activity.filter(a=>a.kind==='comment').sort((a,b)=>b.at-a.at):entries;
  for(const entry of activityEntries){const p=s.posts.find(p=>p.id===entry.post);if(!p)continue;const own=entry.kind==='post',row=structuredClone(own?ownSample:repostSample),card=row.children[0],a=person(p.author)||s.profile;
  axReplace(row,{'Utana Agentic Technologies LLC':company(p.company||a.company)?.name||a.name,'Aleksei Pupyshev':a.name,'Muhammad Ali':s.profile.firstName+' '+s.profile.lastName});card.children[own?4:6]=axGroup([axText(p.text)]);if(entry.kind==='reaction')Object.assign(axAt(card,'2.2'),{value:String(p.reaction||'Like').toLowerCase()+'s this'});if(entry.kind==='comment'){Object.assign(axAt(card,'2.2'),{value:'commented on this'});card.children[6]=axGroup([axText(entry.text),axText(p.text)]);}if(entry.kind==='repost'&&entry.text)card.children[6]=axGroup([axText(entry.text),axText(p.text)]);if(!own&&p.authorType==='company'&&!company(p.company)?.following)card.children.splice(6,0,axButton('Follow '+company(p.company)?.name,'follow',p.company));if(own){axWalk(card.children[5],n=>{if(n.role==='AXImage')n.src=postArtwork(p);});ownCardBindings(card,p);}
  axWalk(card,n=>{if(n.role==='AXButton'&&String(n.title).startsWith('Reaction button state:')){n.title='Reaction button state: '+(p.reaction||'no reaction');n.description=n.title;n.action='like';n.id=p.id;}if(n.role==='AXButton'&&['Repost','Comment'].includes(n.title)){n.action='open-post';n.id=p.id;}if(n.role==='AXLink'&&!n.title)n.href='/feed/update/'+p.id+'/';});decoratePostImages(row,p);inlineDiscussion(card,p);list.children.push(row);}
@@ -1369,7 +1372,7 @@ function npcComposer(){
  dialog('Create a post','<strong>'+esc(s.actor.name)+'</strong>'+area('Post text','post-text',postDraft.text,3000)+npcPicture(postDraft.image)+
   '<label for="image-file">Add photo</label><input type="file" id="image-file" accept="image/*">'+(postDraft.image?btn('Remove image','remove-image'):'')+
   '<label for="npc-schedule">Schedule in Dubai (optional)</label><input type="datetime-local" id="npc-schedule" value="'+
-  (postDraft.schedule?new Date(Date.parse(postDraft.schedule)+14400000).toISOString().slice(0,16):'')+'">',btn('Save draft','save-draft')+btn('Post','publish','','primary'));
+  (postDraft.schedule?new Date(postDraft.schedule+14400000).toISOString().slice(0,16):'')+'">',btn('Save draft','save-draft')+btn('Post','publish','','primary'));
  document.getElementById('post-text').dataset.previousText=postDraft.text||'';
 }
 
@@ -1414,8 +1417,8 @@ function preferences(){dialog('Job preferences',field('Job titles (comma separat
 function showComposer(){if(s.actor)npcComposer();else composerNative();}
 function showMedia(){mediaNative();}
 function compose(){postDraft=structuredClone(s.draft||{text:'',image:null,schedule:null});showComposer();}
-function capturePost(){const t=document.querySelector('#post-text');if(t)postDraft.text=t.value;const schedule=document.getElementById('npc-schedule');if(schedule)postDraft.schedule=schedule.value?schedule.value+':00+04:00':null;}
-function oldShowComposer(){dialog('Create a post',`<div class="row">${avatar(s.profile)}<strong>Muhammad Ali</strong>${btn('Post to Anyone','audience')}</div><textarea class="composer" id="post-text" aria-label="Text editor for creating content" placeholder="What do you want to talk about?" maxlength="3000">${esc(postDraft.text)}</textarea>${postDraft.image?`<img class="post-image" alt="${esc(postDraft.image.name)}" src="${esc(postDraft.image.data)}"><p>${esc(postDraft.image.name)}</p>${btn('Remove image','remove-image')}`:''}<p class="muted">${postDraft.schedule?'Scheduled: '+esc(postDraft.schedule):''}</p><button aria-haspopup="dialog" data-action="media">Media</button> <a href="#scheduled" data-action="schedule">Scheduled</a>`,btn('Save draft','save-draft')+btn('Post','publish','','primary'));}
+function capturePost(){const t=document.querySelector('#post-text');if(t)postDraft.text=t.value;const schedule=document.getElementById('npc-schedule');if(schedule)postDraft.schedule=schedule.value?Date.parse(schedule.value+':00+04:00'):null;}
+function oldShowComposer(){dialog('Create a post',`<div class="row">${avatar(s.profile)}<strong>Muhammad Ali</strong>${btn('Post to Anyone','audience')}</div><textarea class="composer" id="post-text" aria-label="Text editor for creating content" placeholder="What do you want to talk about?" maxlength="3000">${esc(postDraft.text)}</textarea>${postDraft.image?`<img class="post-image" alt="${esc(postDraft.image.name)}" src="${esc(postDraft.image.data)}"><p>${esc(postDraft.image.name)}</p>${btn('Remove image','remove-image')}`:''}<p class="muted">${postDraft.schedule?'Scheduled: '+esc(new Date(postDraft.schedule).toLocaleString('en-GB',{timeZone:'Asia/Dubai'})):''}</p><button aria-haspopup="dialog" data-action="media">Media</button> <a href="#scheduled" data-action="schedule">Scheduled</a>`,btn('Save draft','save-draft')+btn('Post','publish','','primary'));}
 function oldShowMedia(){dialog('Editor','<h3>Select files to begin</h3><p>Share images or a single video in your post.</p><label for="image-file">Select files</label><input id="image-file" type="file" accept="image/*">'+(postDraft.image?`<p>${esc(postDraft.image.name)}</p>`:''),btn('Back','composer-back')+btn('Next','composer-back','','primary'));}
 function startApply(id){const j=s.jobs.find(j=>j.id===id);jobDraft={job:id,firstName:s.profile.firstName,lastName:s.profile.lastName,phone:s.profile.phone,email:s.profile.email,resume:s.profile.resume,answer:s.profile.answers.years||'',...(s.applicationDrafts?.find(a=>a.job===id)||{})};step=0;showApply(j);}
 function captureApply(){const follow=document.querySelector('#apply-follow');if(follow)jobDraft.followCompany=follow.checked;for(const key of ['firstName','lastName','phone','email','answer','headline','summary','coverLetter']){const el=document.querySelector('#apply-'+key);if(el)jobDraft[key]=el.value;}}
@@ -1524,9 +1527,9 @@ async function handle(name,id){
  case 'audience':capturePost();dialog('Post settings','<p>Anyone can view this post.</p>',btn('Done','composer-back','','primary'));break;
  case 'schedule':capturePost();scheduleNative();break;
  case 'native-image-upload':document.getElementById('image-file').click();break;
- case 'native-schedule-save':{const date=document.getElementById('schedule-date').value,time=document.getElementById('schedule-time').value;const [month,day,year]=date.split('/').map(Number),m=time.trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?$/i);if(!m||!month||!day||!year)throw Error('Enter a valid date and time');let hour=Number(m[1]);if(m[3])hour=hour%12+(m[3].toUpperCase()==='PM'?12:0);if(hour>23||Number(m[2])>59)throw Error('Enter a valid time');postDraft.schedule=new Date(Date.UTC(year,month-1,day,hour-4,Number(m[2]))).toISOString();}showComposer();break;
+ case 'native-schedule-save':{const date=document.getElementById('schedule-date').value,time=document.getElementById('schedule-time').value;const [month,day,year]=date.split('/').map(Number),m=time.trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?$/i);if(!m||!month||!day||!year)throw Error('Enter a valid date and time');let hour=Number(m[1]);if(m[3])hour=hour%12+(m[3].toUpperCase()==='PM'?12:0);if(hour>23||Number(m[2])>59)throw Error('Enter a valid time');postDraft.schedule=Date.UTC(year,month-1,day,hour-4,Number(m[2]));}showComposer();break;
  case 'composer-dismiss':capturePost();if(postDraft.text||postDraft.image){dialog('Save this post?', '<p>You can save your draft and finish it later.</p>',btn('Discard','discard-post')+btn('Save draft','save-draft'));}else render();break;
- case 'schedule-save':postDraft.schedule=document.querySelector('#schedule').value+':00+04:00';showComposer();break;
+ case 'schedule-save':postDraft.schedule=Date.parse(document.querySelector('#schedule').value+':00+04:00');showComposer();break;
  case 'save-draft':capturePost();await action('draft',postDraft);close();render();toast('Draft saved.');break;
  case 'discard-post':await action('discard-draft',{});close();render();toast('Draft discarded.');break;
  case 'publish':capturePost();await action('draft',postDraft);await action('publish',{});close();go('/feed/');toast(postDraft.schedule?'Your post was scheduled.':'Post successful.');break;
@@ -1615,7 +1618,7 @@ async function refreshInbox(){
   if(!response.ok)return;
   const next=await response.json();
   if(before!==s || location.href!==url)return;
-  if(next.actor!==s.actor?.id || next.simulationId!==s.simulationId || next.timelineEpoch!==(s.timelineEpoch||0)){location.reload();return;}
+  if(next.actor!==s.actor?.id || next.simulationId!==s.simulationId){location.reload();return;}
   if(JSON.stringify(next.messages)===JSON.stringify(s.messages))return;
   const composer=document.querySelector('.message-compose'),input=document.getElementById('inbox-text');
   if(composer?.querySelector('button:disabled'))return;

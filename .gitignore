@@ -4,3 +4,8 @@ state.json
 run.json
 simulations.json
 simulations/
+
+*.lmdb
+*.lmdb-lock
+data.mdb
+lock.mdb

@@ -2,12 +2,17 @@
 build-depends: base, case-insensitive, template-haskell, aeson >= 2, bytestring, containers, directory, filepath, text,
                time, mtl, wai, warp, wai-extra >= 3.1.14, http-types, network, network-uri,
                cookie, cryptohash-sha256, entropy, memory, base16-bytestring,
-               base64-bytestring, toml-reader >= 0.3, vector, unicode-transforms
+               base64-bytestring, toml-reader >= 0.3, vector, unicode-transforms,
+               ppad-lmdb == 0.2.0, cborg, cborg-json
 ghc-options: -threaded -O0
 -}
 {-# LANGUAGE OverloadedStrings, TemplateHaskell #-}
 module Main where
 
+import qualified Codec.CBOR.JSON as CBOR
+import qualified Codec.CBOR.Read as CBOR
+import qualified Codec.CBOR.Write as CBOR
+import qualified Database.LMDB as DB
 import Control.Concurrent.MVar
 import Control.Exception (Exception, catch, throwIO, IOException)
 import Control.Monad (foldM, forM_, unless, when)
@@ -24,9 +29,9 @@ import qualified Data.ByteString.Base64 as Base64
 import qualified Data.CaseInsensitive as CI
 import Data.Char (isAscii, isAlphaNum, isDigit)
 import Data.IORef
-import Data.List (find, sortOn, partition, transpose)
+import Data.List (find, nub, sortOn, partition, transpose)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (fromMaybe, mapMaybe, isJust, listToMaybe)
+import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import Data.Ord (Down(..))
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -49,7 +54,7 @@ import qualified Network.Wai.Parse as Form
 import System.Directory
 import System.Entropy (getEntropy)
 import System.Environment (lookupEnv)
-import System.FilePath (combine, joinPath, takeDirectory)
+import System.FilePath (combine, joinPath, takeDirectory, takeFileName)
 import System.Info (os)
 import System.IO (hFlush, stdout, stderr)
 import Text.Read (readMaybe)
@@ -94,14 +99,12 @@ type FieldValue = Text
 type FieldNumber = Int
 type DatePattern = Text
 type DateText = Text
-type DubaiTime = DateText
 type HeaderValue = Text
 type HeaderLabel = Text
 type EnvironmentKey = Text
 type EnvironmentValue = Text
 type DataDirectory = FilePath
 type DataFile = FilePath
-type ClockFile = FilePath
 type Port = Int
 type ActorId = RecordId
 type SimulationId = RecordId
@@ -113,8 +116,6 @@ type Slug = Text
 type Token = Text
 type Timestamp = Int
 type Duration = Int
-type Revision = Int
-type Epoch = Int
 type Count = Int
 type MessageText = Text
 type FailureReason = Text
@@ -140,20 +141,17 @@ type FormFields = [(Field, FieldValue)]
 data Role = Admin | User | Simulant deriving (Eq, Ord, Show)
 data Actor = Ali | Person ActorId | Company ActorId deriving (Eq, Show)
 data Mode = Portal | Standalone deriving Eq
-data StatusOfWorld = Running | Paused Timestamp deriving Eq
-data Clock = Realtime | Fixed Timestamp
+data EventTime = EventTime {receivedAt :: Timestamp, occurredAt :: Timestamp}
+data StatusOfWorld = Running | Paused deriving Eq
 
 data Simulation = Simulation
   { simId :: SimulationId
   , simName :: SimulationName
   , simNumber :: SimulationNumber
   , simStatus :: StatusOfWorld
-  , pausedDuration :: Duration
-  , created :: DateText
+  , created :: Timestamp
   }
 
-data Direction = Forward | Rewind deriving Eq
-data JumpPlan = JumpPlan SimulationId Timestamp Direction Revision Token
 type ProfileVersion = Text
 data ProfileEdit = ProfileEdit Actor ProfileVersion Profile Token
 data Session = Session
@@ -161,22 +159,18 @@ data Session = Session
   , selected :: Maybe SimulationId
   , identity :: Maybe Actor
   , expires :: Timestamp
-  , pendingJump :: Maybe JumpPlan
   , pendingEdit :: Maybe ProfileEdit
   }
 data Attempt = Attempt Count Timestamp
 data Server = Server
-  { directory :: DataDirectory
-  , clockPath :: ClockFile
+  { store :: Store
   , mode :: Mode
   , secure :: Bool
   , passwords :: Map.Map Role PasswordHash
   , sessions :: IORef (Map.Map Token Session)
   , attempts :: IORef (Map.Map Address Attempt)
-  , registry :: IORef [Simulation]
   , starter :: World
   , assets :: Document
-  , queue :: MVar ()
   }
 
 -- Keep unknown S1 fields intact, including UI fixtures and uploaded images.
@@ -188,7 +182,6 @@ data World = World
   , scheduled :: [Post]
   , messages :: [Message]
   , invitations :: [Invitation]
-  , timeline :: Timeline
   , extras :: Document
   }
 
@@ -295,8 +288,8 @@ worldFrom :: Document -> World
 worldFrom row = World
   (field row kProfile) (items row kPeople) (items row kCompanies)
   (items row kPosts) (items row kScheduled) (items row kMessages)
-  (items row kInvitations) (decodeTimeline (field row kTimeline))
-  (without [kProfile,kPeople,kCompanies,kPosts,kScheduled,kMessages,kInvitations,kTimeline,kClock] row)
+  (items row kInvitations)
+  (without [kProfile,kPeople,kCompanies,kPosts,kScheduled,kMessages,kInvitations,legacyHistory,kClock] row)
 
 worldData :: World -> Document
 worldData world = patch (extras world)
@@ -304,14 +297,7 @@ worldData world = patch (extras world)
    (kPosts,toJSON (posts world)),(kScheduled,toJSON (scheduled world)),
    (kMessages,toJSON (messages world)),(kInvitations,toJSON (invitations world))]
 
-worldValue :: World -> Document
-worldValue world =
-  let row = worldData world
-      meta = encodeTimeline (timeline world)
-  in if meta == Null then row else set kTimeline meta row
-
-
--- Time and history. Session expiry always uses real time.
+-- Time
 realTime :: IO Timestamp
 realTime = do
   now <- getPOSIXTime
@@ -323,193 +309,24 @@ utc time = posixSecondsToUTCTime (fromIntegral time / fromIntegral millis)
 format :: FormatTime a => DatePattern -> a -> DateText
 format patternText value = T.pack (formatTime defaultTimeLocale (T.unpack patternText) value)
 
-iso :: Timestamp -> DateText
-iso time = format isoFormat (utc time)
-
-dubai :: Timestamp -> DubaiTime
-dubai time = format localFormat (utcToLocalTime (minutesToTimeZone dubaiMinutes) (utc time))
-
-parseDubai :: DubaiTime -> Maybe Timestamp
-parseDubai value = do
-  let parse fmt = parseTimeM True defaultTimeLocale (T.unpack fmt) (T.unpack value)
-  local <- listToMaybe (mapMaybe parse [localFormat,minuteFormat])
-  let instant = localTimeToUTC (minutesToTimeZone dubaiMinutes) local
-  pure (floor (utcTimeToPOSIXSeconds instant * fromIntegral millis))
+-- All API dates are UTC milliseconds since the Unix epoch.
+parseTimestamp :: Value -> Maybe Timestamp
+parseTimestamp value = do
+  ms <- asInt value
+  if ms >= negate maxTimestamp && ms <= maxTimestamp then Just ms else Nothing
 
 timestamp :: Value -> Timestamp
-timestamp (String raw) = case fromJSON (String raw) of
-  Success time -> floor (utcTimeToPOSIXSeconds time * fromIntegral millis)
-  Error _ -> unixEpoch
-timestamp value = fromMaybe unixEpoch (asInt value)
+timestamp value = fromMaybe unixEpoch (parseTimestamp value)
+
+-- Event metadata never changes access checks or scheduled publishing.
+eventTime :: Timestamp -> Document -> IO EventTime
+eventTime now command = do
+  let supplied = if has command kAt then parseTimestamp (field command kAt) else Just now
+  at <- maybe (reject status400 invalidEventTime) pure supplied
+  pure (EventTime now at)
 
 dated :: Field -> Timestamp -> Document -> Bool
 dated key now row = timestamp (field row key) <= now
-
-readClock :: ClockFile -> IO Timestamp
-readClock file = do
-  source <- TextIO.readFile file
-  let parsed = case TOML.decode source of
-        Right (TOML.Table table) -> Map.lookup kNow table
-        _ -> Nothing
-  clock <- case parsed of
-    Just (TOML.String value) | value == kRealtime -> pure Realtime
-    Just (TOML.Integer value) | abs value <= toInteger (div maxTimestamp millis) ->
-      pure (Fixed (fromInteger value * millis))
-    _ -> reject status503 invalidClock
-  case clock of
-    Realtime -> realTime
-    Fixed t -> pure t
-
-simulationTime :: Simulation -> Timestamp -> World -> Timestamp
-simulationTime sim time world =
-  let base = case simStatus sim of
-        Running -> time
-        Paused at -> at
-  in base - pausedDuration sim + clockOffset (timeline world)
-
-data Timeline = Timeline
-  { clockOffset  :: Duration
-  , timeEpoch    :: Epoch
-  , timeRevision :: Revision
-  , history      :: [Change]
-  }
-
-data Change = Change
-  { changedAt  :: Timestamp
-  , operations :: [Undo]
-  }
-
-type Path = [Value]
-data Undo = Restore Path Value | Remove Path | Splice Path Count Count [Value]
-
-decodeTimeline :: Document -> Timeline
-decodeTimeline meta =
-  let decodeChange row = Change (num row kAt) (map decodeUndo (items row kOps))
-      past = map decodeChange (items meta kHistory)
-  in Timeline (num meta kOffset) (num meta kEpoch) (num meta kRevision) past
-
-encodeTimeline :: Timeline -> Document
-encodeTimeline meta =
-  let encodeChange change = record [(kAt,toJSON (changedAt change)),(kOps,toJSON (map encodeUndo (operations change)))]
-      past = map encodeChange (history meta)
-      shifted = [(kEpoch,toJSON (timeEpoch meta)),(kOffset,toJSON (clockOffset meta))]
-      fieldsToSave = [(kRevision,toJSON (timeRevision meta)),(kHistory,toJSON past)]
-  in if timeRevision meta == emptyCount && timeEpoch meta == emptyCount && null past && clockOffset meta == noPause
-     then Null
-     else record (fieldsToSave ++ if timeEpoch meta == emptyCount && clockOffset meta == noPause then [] else shifted)
-
-encodeUndo :: Undo -> Document
-encodeUndo operation = case operation of
-  Restore path value -> record [(kPath,toJSON path),(kValue,value)]
-  Remove path -> record [(kPath,toJSON path),(kRemove,Bool True)]
-  Splice path index count values ->
-    record [(kPath,toJSON path),(kSplice,toJSON [index,count]),(kItems,toJSON values)]
-
-decodeUndo :: Document -> Undo
-decodeUndo row =
-  let path = items row kPath
-      index x = fromMaybe emptyCount (asInt x)
-  in case items row kSplice of
-    [start,count] -> Splice path (index start) (index count) (items row kItems)
-    _ | flag row kRemove -> Remove path
-    _ -> Restore path (field row kValue)
-
-diff :: Path -> Value -> Value -> [Undo]
-diff path old new
-  | old == new = []
-  | otherwise = case (old,new) of
-      (Object left,Object right) ->
-        let compareKey key =
-              let sub = path ++ [String (Key.toText key)]
-              in case (KM.lookup key left, KM.lookup key right) of
-                (Nothing, _) -> [Remove sub]
-                (Just value, Nothing) -> [Restore sub value]
-                (Just before, Just after) -> diff sub before after
-        in concatMap compareKey (KM.keys (KM.union left right))
-      (Array left,Array right)
-        | V.length left == V.length right ->
-          concat [diff (path ++ [toJSON i]) a b | (i,(a,b)) <- zip [firstIndex..] (V.toList (V.zip left right))]
-        | otherwise ->
-          let prefix a b = length (takeWhile (uncurry (==)) (zip a b))
-              start = prefix (V.toList left) (V.toList right)
-              a = V.toList (V.drop start left)
-              b = V.toList (V.drop start right)
-              end = prefix (reverse a) (reverse b)
-          in [Splice path start (length b - end) (take (length a - end) a)]
-      _ -> [Restore path old]
-
-undo :: Document -> Undo -> Document
-undo row operation =
-  let path = case operation of
-        Restore p _ -> p
-        Remove p -> p
-        Splice p _ _ _ -> p
-  in restore path row
-  where
-    restore [] value = case operation of
-      Restore _ original -> original
-      Splice _ index count old ->
-        let xs = case value of
-              Array vs -> V.toList vs
-              _ -> []
-        in toJSON (take index xs ++ old ++ drop (index+count) xs)
-      Remove _ -> Null
-    restore [String key] value | Remove _ <- operation = without [key] value
-    restore (String key:rest) value = set key (restore rest (field value key)) value
-    restore (index:rest) (Array xs) =
-      let i = fromMaybe firstIndex (asInt index)
-      in case V.indexM xs i of
-           Nothing -> Array xs
-           Just old -> Array (V.update xs (V.singleton (i,restore rest old)))
-    restore _ value = value
-
-trackChanges :: Timestamp -> World -> World -> World
-trackChanges now before after =
-  let ops = diff [] (worldData before) (worldData after)
-      meta = timeline before
-      updated = meta {history = history meta ++ [Change now ops],timeRevision = timeRevision meta + stepSize}
-  in if null ops then after else after {timeline = updated}
-
-prune :: Timestamp -> World -> World
-prune target world =
-  let keep = dated kAt target
-      cleanReactions row = if has row kMemberReactions then changeList kMemberReactions (filter keep) row else row
-      cleanPost row = cleanReactions (changeList kComments (\cs -> map cleanReactions (filter keep cs)) row)
-      keepSchedule p = dated (if has p kCreatedAt then kCreatedAt else kAt) target p
-      visible = map cleanPost (filter keep (posts world))
-      future = map cleanPost (filter keepSchedule (scheduled world))
-      postIds = map identifier (visible ++ future)
-      keepLink row = keep row && (T.null (txt row kPost) || elem (txt row kPost) postIds)
-      remaining = filter keep (invitations world)
-      pending i = txt i kStatus == kPending
-      repair person = if txt person kConnection == kPending && notElem (identifier person) (map (\i -> txt i kPerson) (filter pending remaining))
-                      then set kConnection (String kNone) person else person
-      jobs = filter (dated kPostedAt target) (items (extras world) kJobs)
-      jobIds = map identifier jobs
-      linked a = keep a && elem (txt a kJob) jobIds
-      trim row (key,test) = if has row key then changeList key (filter test) row else row
-      clean = foldl trim (set kJobs (toJSON jobs) (extras world))
-        [(kActivity,keepLink),(kNotifications,keep),(kSavedJobs,\j -> elem (asText j) jobIds),
-         (kHiddenPosts,\p -> elem (asText p) postIds),(kApplications,linked),(kApplicationDrafts,linked)]
-  in world { posts = visible, scheduled = future, messages = filter keepLink (messages world),
-             invitations = remaining, people = map repair (people world), companies = map repair (companies world), extras = clean }
-
-jump :: Timestamp -> Timestamp -> World -> (World, Count)
-jump now target world =
-  let meta = timeline world
-      later entry = target < now && changedAt entry > target
-      (future,past) = span later (reverse (history meta))
-      revert row entry = foldl undo row (operations entry)
-      original = foldl revert (worldData world) future
-      base = (worldFrom original) {timeline = meta {history = reverse past}}
-      result = if target < now then trackChanges target base (prune target base) else world
-      updated = (timeline result)
-        { clockOffset = clockOffset meta + target - now
-        , timeEpoch = timeEpoch meta + stepSize
-        , timeRevision = timeRevision meta + stepSize
-        }
-  in (result {timeline = updated},length future)
-
 
 -- Commands
 data Reaction = Like | Celebrate | Support | Love | Insightful | Funny deriving (Eq,Show,Read)
@@ -638,15 +455,15 @@ setDraft :: Actor -> Value -> Sim ()
 setDraft Ali draft = updateExtras (set kDraft draft)
 setDraft actor draft = updateExtras (\e -> set kNpcDrafts (set (actorId actor) draft (field e kNpcDrafts)) e)
 
-publish :: Actor -> Timestamp -> Sim ActionResult
-publish actor now = do
+publish :: Actor -> EventTime -> Sim ActionResult
+publish actor (EventTime now event) = do
   e <- gets extras
   let draft = if actor == Ali then field e kDraft else field (field e kNpcDrafts) (actorId actor)
   require (not (T.null (T.strip (txt draft kText)))) labelWriteAPostFirst
-  let later = not (T.null (txt draft kSchedule))
+  let later = field draft kSchedule /= Null
   when later (require (timestamp (field draft kSchedule) > now) futureSchedule)
   key <- nextId prefixPost
-  let at = if later then field draft kSchedule else String (iso now)
+  let at = if later then field draft kSchedule else toJSON event
   let org = case actor of
         Company cid -> [(kCompany,String cid)]
         _ -> []
@@ -654,7 +471,7 @@ publish actor now = do
         [(kId,key),(kAt,at),(kReaction,Null),(kComments,Array V.empty),(kAvailable,Bool True)])
   w <- get
   if later
-    then put w {scheduled = scheduled w ++ [set kCreatedAt (String (iso now)) post]}
+    then put w {scheduled = scheduled w ++ [set kCreatedAt (toJSON event) post]}
     else put w {posts = post : posts w}
   setDraft actor Null
   pure (record [(kId,key)])
@@ -666,18 +483,19 @@ myReaction actor row =
   in maybe Null (\r -> field r kKind) (find mine (items row kMemberReactions))
 
 setReaction :: Actor -> Timestamp -> Maybe Reaction -> Document -> Document
-setReaction actor now kind row =
+setReaction actor event kind row =
   let other r = txt r kAuthor /= actorId actor
       reaction = maybe Null (\r -> String (pack r)) kind
-      entry = record (authorship actor ++ [(kKind,reaction),(kAt,String (iso now))])
+      entry = record (authorship actor ++ [(kKind,reaction),(kAt,toJSON event)])
       updated = filter other (items row kMemberReactions) ++ [entry | isJust kind]
-  in if actor == Ali then set kReaction reaction row else set kMemberReactions (toJSON updated) row
+  in if actor == Ali then patch row [(kReaction,reaction),(kReactionAt,if isJust kind then toJSON event else Null)]
+     else set kMemberReactions (toJSON updated) row
 
 commentKey :: Count -> Comment -> CommentId
 commentKey i c = fallback (identifier c) (T.append prefixLegacy (pack i))
 
-addComment :: Actor -> Timestamp -> PostId -> Payload -> Sim ()
-addComment actor now key p = do
+addComment :: Actor -> EventTime -> PostId -> Payload -> Sim ()
+addComment actor (EventTime now event) key p = do
   post <- findPost key now
   let body = txt p kText
   let image = field p kImage
@@ -689,7 +507,7 @@ addComment actor now key p = do
   require (T.null parent || any available (zip [firstIndex..] comments)) labelCommentUnavailable
   mentions <- validateMentions p
   cid <- nextId prefixComment
-  let content = [(kText,String body),(kAt,String (iso now))]
+  let content = [(kText,String body),(kAt,toJSON event)]
   let comment = record (authorship actor ++ content ++ [(kId,cid),(kMentions,mentions)] ++
                   [(kImage,image) | image /= Null] ++ [(kParent,String parent) | not (T.null parent)])
   savePost (set kComments (toJSON (comments ++ [comment])) post)
@@ -701,15 +519,15 @@ addActivity kind key content = do
   let activity = record ([(kId,aid),(kKind,String kind),(kPost,String key)] ++ content)
   updateExtras (changeList kActivity (\rows -> rows ++ [activity]))
 
-commentOption :: Actor -> Timestamp -> PostId -> CommentId -> CommentOp -> Payload -> Sim ()
-commentOption actor now key cid op p = do
+commentOption :: Actor -> EventTime -> PostId -> CommentId -> CommentOp -> Payload -> Sim ()
+commentOption actor (EventTime now event) key cid op p = do
   post <- findPost key now
   let comments = zip [firstIndex..] (items post kComments)
   let match (i,c) = commentKey i c == cid
   (_,c) <- need labelCommentUnavailable (find match comments)
   let mine = txt c kAuthor == actorId Ali
   let body = T.strip (txt p kText)
-  let react kind = setReaction actor now kind (if actor == Ali then without [kLiked] c else c)
+  let react kind = setReaction actor event kind (if actor == Ali then without [kLiked] c else c)
   let authorChange f = do
         w <- get
         person <- need labelMemberUnavailable (memberFor (txt c kAuthor) w)
@@ -718,7 +536,7 @@ commentOption actor now key cid op p = do
   updated <- case op of
     Edit -> do
       require (mine && not (T.null body)) labelCannotEditThisComment
-      pure (patch c [(kText,String body),(kMentions,Array V.empty)])
+      pure (patch c [(kText,String body),(kUpdatedAt,toJSON event),(kMentions,Array V.empty)])
     Delete -> do
       require mine labelCannotDeleteThisComment
       pure (set kHidden (Bool True) c)
@@ -734,13 +552,14 @@ commentOption actor now key cid op p = do
     Unhide -> do
       require (not mine) labelCannotRestoreADeletedComment
       pure (set kHidden (Bool False) c)
-    FollowAuthor -> authorChange toggleFollow
+    FollowAuthor -> authorChange (toggleFollow event)
     Block -> authorChange (set kBlocked (Bool True))
   let result = [if match pair then updated else snd pair | pair <- comments]
   savePost (set kComments (toJSON result) post)
 
-toggleFollow :: Member -> Member
-toggleFollow member = set kFollowing (Bool (not (flag member kFollowing))) member
+toggleFollow :: Timestamp -> Member -> Member
+toggleFollow event member =
+  patch member [(kFollowing,Bool (not (flag member kFollowing))),(kUpdatedAt,toJSON event)]
 
 imagePrefix :: Document -> ImagePrefix
 imagePrefix image = T.concat [dataPrefix,txt image kType,base64Delimiter]
@@ -759,7 +578,7 @@ recipient :: Document -> ActorId
 recipient row = fallback (txt row kRecipient) (txt row kPerson)
 
 invite :: Actor -> Timestamp -> ActorId -> MessageText -> Sim ()
-invite actor now target note = do
+invite actor event target note = do
   w <- get
   let peer = if actor == Ali then target else actorId actor
   require (actor == Ali || target == actorId Ali) chooseUser
@@ -775,14 +594,14 @@ invite actor now target note = do
     updateExtras (set kLimits (set kNotes (toJSON (remaining-stepSize)) limits)))
   key <- nextId prefixInv
   let invitation = record [(kId,key),(kPerson,String peer),(kSender,String (actorId actor)),
-        (kRecipient,String target),(kNote,String note),(kStatus,String kPending),(kAt,String (iso now))]
+        (kRecipient,String target),(kNote,String note),(kStatus,String kPending),(kAt,toJSON event)]
   saveMember (set kConnection (String kPending) member)
   modify (\world -> world {invitations = invitations world ++ [invitation]})
 
 data InvitationChange = Accept InvitationId | Cancel ActorId
 
-respondInvitation :: Actor -> InvitationChange -> Sim ()
-respondInvitation actor change = do
+respondInvitation :: Actor -> Timestamp -> InvitationChange -> Sim ()
+respondInvitation actor event change = do
   w <- get
   let owns i = case change of
         Accept key -> recipient i == actorId actor && identifier i == key
@@ -793,12 +612,12 @@ respondInvitation actor change = do
   let pending i = txt i kStatus == kPending && owns i
   i <- need labelNoPendingInvitation (find pending (invitations w))
   member <- need labelProfileNotFound (memberFor (txt i kPerson) w)
-  let updated = set kStatus (String (if accept then kAccepted else kWithdrawn)) i
+  let updated = patch i [(kStatus,String (if accept then kAccepted else kWithdrawn)),(kRespondedAt,toJSON event)]
   put w {invitations = replaceById updated (invitations w)}
   saveMember (set kConnection (String (if accept then kConnected else kNone)) member)
 
-sendMessage :: Actor -> Timestamp -> ActorId -> Payload -> Sim ()
-sendMessage actor now target p = do
+sendMessage :: Actor -> EventTime -> ActorId -> Payload -> Sim ()
+sendMessage actor (EventTime now event) target p = do
   w <- get
   let owner = actorId actor
   let company = isJust (byId target (companies w))
@@ -820,12 +639,12 @@ sendMessage actor now target p = do
   key <- nextId prefixMessage
   let message = record [(kId,key),(kSender,String owner),(kRecipient,String target),
         (kTopic,String topic),(kPost,if T.null shared then Null else String shared),
-        (kText,String body),(kAt,String (iso now))]
+        (kText,String body),(kAt,toJSON event)]
   modify (\world -> world {messages = messages world ++ [message]})
 
 -- Ali's profile and applications
-updateProfile :: Payload -> Sim ()
-updateProfile p = do
+updateProfile :: Timestamp -> Payload -> Sim ()
+updateProfile event p = do
   let allowedKey (key,_) = elem key profileFields
   require (all allowedKey (entries p)) labelUnknownProfileField
   let headline = T.strip (txt p kHeadline)
@@ -836,10 +655,10 @@ updateProfile p = do
   let middle = txt updated kAdditionalName
   let extra = if T.null middle then T.empty else T.concat [openParenthesis,middle,closeParenthesis]
   let name = T.concat [txt updated kFirstName,extra,space,txt updated kLastName]
-  put w {profile = set kName (String name) updated}
+  put w {profile = patch updated [(kName,String name),(kUpdatedAt,toJSON event)]}
 
-updateImage :: Payload -> Sim ()
-updateImage p = do
+updateImage :: Timestamp -> Payload -> Sim ()
+updateImage event p = do
   let kind = txt p kKind
   let image = field p kImage
   require (elem kind imageFields) labelUnknownProfileImage
@@ -848,7 +667,8 @@ updateImage p = do
   let size = either (const emptyCount) BS.length (Base64.decode (utf8 encoded))
   require (size > emptyCount && size <= maxImageBytes) imageTooLarge
   w <- get
-  let images = set kind (set kSize (toJSON size) image) (field (profile w) kImages)
+  let uploaded = patch image [(kSize,toJSON size),(kAt,toJSON event)]
+  let images = set kind uploaded (field (profile w) kImages)
   put w {profile = set kImages images (profile w)}
   where validMime c = isAscii c && (isAlphaNum c || elem c (T.unpack mimePunctuation))
 
@@ -861,7 +681,7 @@ discardApplication :: JobId -> Sim ()
 discardApplication key = updateExtras (changeList kApplicationDrafts (filter (\a -> txt a kJob /= key)))
 
 submit :: Timestamp -> Payload -> Sim ActionResult
-submit now p = do
+submit event p = do
   let key = txt p kJob
   job <- jobFor key
   require (not (flag job kClosed)) closedJob
@@ -878,7 +698,7 @@ submit now p = do
   employer <- need labelCompanyNotFound (byId (txt job kCompany) (companies w))
   when (flag p kFollowCompany) (saveMember (set kFollowing (Bool True) employer))
   aid <- nextId prefixApp
-  let at = String (iso now)
+  let at = toJSON event
   let application = patch p [(kId,aid),(kRequisition,field job kRequisition),(kStatus,String kSubmitted),(kAt,at)]
   let notice = record [(kAt,at),(kText,String (T.append applicationSent (txt employer kName)))]
   updateExtras (changeList kApplications (\xs -> xs ++ [application]))
@@ -886,14 +706,16 @@ submit now p = do
   updateExtras (changeList kNotifications (notice:))
   pure (record [(kId,aid)])
 
-apply :: Actor -> Timestamp -> Action -> Sim ActionResult
-apply actor now action = do
+apply :: Actor -> EventTime -> Action -> Sim ActionResult
+apply actor times action = do
+  let now = receivedAt times
+  let event = occurredAt times
   let done operation = do
         operation
         pure (record [])
   case action of
-    UpdateProfile p -> done (updateProfile p)
-    UpdateImage p -> done (updateImage p)
+    UpdateProfile p -> done (updateProfile event p)
+    UpdateImage p -> done (updateImage event p)
     SaveJob key -> do
       _ <- jobFor key
       let toggle xs = if elem (String key) xs then filter (/= String key) xs else xs ++ [String key]
@@ -902,58 +724,60 @@ apply actor now action = do
       e <- gets extras
       a <- need labelApplicationNotFound (byId key (items e kApplications))
       require (units body <= noteLimit) longNote
-      let updated = set kNote (String body) a
+      let updated = patch a [(kNote,String body),(kUpdatedAt,toJSON event)]
       done (updateExtras (changeList kApplications (replaceById updated)))
     SaveApplication p -> do
       _ <- jobFor (txt p kJob)
       discardApplication (txt p kJob)
-      let draft = set kAt (String (iso now)) p
+      let draft = set kAt (toJSON event) p
       done (updateExtras (changeList kApplicationDrafts (\xs -> xs ++ [draft])))
     DiscardApplication key -> done (discardApplication key)
-    Apply p -> submit now p
+    Apply p -> submit event p
     SaveDraft p -> do
       let body = txt p kText
       let image = field p kImage
       require (field p kText == String body && units body <= postLimit) longPost
       require (image == Null || T.isPrefixOf imageMimePrefix (txt image kType)) labelChooseAnImage
       mentions <- validateMentions p
-      let draft = record [(kText,String body),(kMentions,mentions),(kImage,image),(kSchedule,field p kSchedule)]
+      let schedule = field p kSchedule
+      require (schedule == Null || isJust (parseTimestamp schedule)) invalidSchedule
+      let draft = record [(kAt,toJSON event),(kText,String body),(kMentions,mentions),(kImage,image),(kSchedule,schedule)]
       done (setDraft actor draft)
     DiscardDraft -> done (setDraft actor Null)
-    Publish -> publish actor now
-    Invite target note -> done (invite actor now target note)
-    AcceptInvite key -> done (respondInvitation actor (Accept key))
-    Withdraw key -> done (respondInvitation actor (Cancel key))
+    Publish -> publish actor times
+    Invite target note -> done (invite actor event target note)
+    AcceptInvite key -> done (respondInvitation actor event (Accept key))
+    Withdraw key -> done (respondInvitation actor event (Cancel key))
     Follow key -> do
       orgs <- gets companies
       org <- need labelCompanyNotFound (byId key orgs)
-      done (saveMember (toggleFollow org))
+      done (saveMember (toggleFollow event org))
     React key kind -> do
       post <- findPost key now
       require (not (flag post kFail)) failedReaction
-      done (savePost (setReaction actor now kind post))
-    AddComment key p -> done (addComment actor now key p)
-    CommentOption key cid op p -> done (commentOption actor now key cid op p)
+      done (savePost (setReaction actor event kind post))
+    AddComment key p -> done (addComment actor times key p)
+    CommentOption key cid op p -> done (commentOption actor times key cid op p)
     HidePost key -> do
       _ <- findPost key now
       let hide xs = xs ++ [String key | notElem (String key) xs]
       done (updateExtras (changeList kHiddenPosts hide))
     UnhidePost key -> done (updateExtras (changeList kHiddenPosts (filter (/= String key))))
-    SendMessage target p -> done (sendMessage actor now target p)
+    SendMessage target p -> done (sendMessage actor times target p)
     Repost key body -> do
       _ <- findPost key now
       e <- gets extras
       let match a = txt a kKind == kRepost && txt a kPost == key && T.null (txt a kText)
       let existing = T.null body && any match (items e kActivity)
-      unless existing (addActivity kRepost key [(kText,String body),(kAt,String (iso now))])
+      unless existing (addActivity kRepost key [(kText,String body),(kAt,toJSON event)])
       pure (record [(kAlreadyReposted,Bool existing)])
 
 
 -- Participant views
-mailbox :: Actor -> Timestamp -> World -> [Message]
-mailbox actor now w =
+mailbox :: Actor -> World -> [Message]
+mailbox actor w =
   let owner = actorId actor
-      visible m = elem owner [sender m,recipient m] && dated kAt now m
+      visible m = elem owner [sender m,recipient m]
       project m =
         let peer = if sender m == owner then recipient m else sender m
         in patch m [(kSender,String (sender m)),(kPeer,String peer)]
@@ -987,8 +811,8 @@ appState session actor now w =
   let (due,future) = partition (dated kSchedule now) (scheduled w)
       ordered = sortOn (\p -> Down (timestamp (field p kSchedule))) due ++ posts w
       clean p = without [kFail] p
-      visible p = actor == Ali || (flag p kAvailable && dated kAt now p)
-      shown = map (postView actor now (txt (profile w) kSlug)) (filter visible ordered)
+      visible p = actor == Ali || (flag p kAvailable)
+      shown = map (postView actor (txt (profile w) kSlug)) (filter visible ordered)
       withPeers i = patch i [(kSender,String (sender i)),(kRecipient,String (recipient i))]
       invites = map withPeers (invitations w)
       outgoing = [set kPerson (String (recipient i)) i | i <- invites,sender i == actorId actor]
@@ -996,8 +820,8 @@ appState session actor now w =
       context = case session of
         Nothing -> []
         Just s -> [(kSessionRole,String (roleName (role s))),(kSimulationId,toJSON (selected s)),
-                   (kFeedPath,String (feedPath actor w)),(kTimelineEpoch,toJSON (timeEpoch (timeline w)))]
-      common = context ++ [(kClock,String (iso now)),(kMessages,toJSON (mailbox actor now w)),
+                   (kFeedPath,String (feedPath actor w))]
+      common = context ++ [(kClock,toJSON now),(kMessages,toJSON (mailbox actor w)),
                 (kInvitations,toJSON outgoing),(kReceivedInvitations,toJSON incoming)]
       internal = [kSeq,kGenesis,kPopulationVersion,kInboxInitialized,kNpcDrafts]
       jobs = items (extras w) kJobs
@@ -1006,28 +830,26 @@ appState session actor now w =
       npc = npcView actor w shown future jobs
   in patch (if actor == Ali then user else npc) common
 
-postView :: Actor -> Timestamp -> Slug -> Post -> Post
-postView actor now slug original =
+postView :: Actor -> Slug -> Post -> Post
+postView actor slug original =
   let npc = actor /= Ali
-      known row = if has row kMemberReactions && npc then changeList kMemberReactions (filter (dated kAt now)) row else row
       rename row = if npc && txt row kAuthor == actorId Ali then set kAuthor (String slug) row else row
-      project (index,c) =
-        let row = known c
-            n = length (items row kMemberReactions)
+      project (index,row) =
+        let n = length (items row kMemberReactions)
             mine = myReaction actor row
             userLiked = field row kReaction /= Null || flag row kLiked
             total = num row kOtherReactions + n
             others = total - fromEnum (mine /= Null) + fromEnum userLiked
-        in if npc then patch (rename (without [kLiked] row))
-             [(kId,String (commentKey index c)),(kOtherReactions,toJSON others),(kReaction,mine)]
+        in if npc then patch (rename (without [kLiked,kReactionAt] row))
+             [(kId,String (commentKey index row)),(kOtherReactions,toJSON others),(kReaction,mine)]
            else if n > emptyCount then set kOtherReactions (toJSON total) row else row
-      visible (_,c) = not npc || (not (flag c kHidden) && dated kAt now c)
+      visible (_,c) = not npc || not (flag c kHidden)
       cs = filter visible (zip [firstIndex..] (items original kComments))
-      post = known (without [kFail] original)
+      post = without [kFail] original
       shown = if has post kComments || npc then set kComments (toJSON (map project cs)) post else post
-      ali = record [(kAuthor,String slug),(kKind,field post kReaction)]
+      ali = record [(kAuthor,String slug),(kKind,field post kReaction),(kAt,field post kReactionAt)]
       allReactions = if field post kReaction == Null then shown else changeList kMemberReactions (\xs -> xs ++ [ali]) shown
-  in if npc then set kReaction (myReaction actor post) (rename allReactions) else shown
+  in if npc then set kReaction (myReaction actor post) (rename (without [kReactionAt] allReactions)) else shown
 
 npcView :: Actor -> World -> [Post] -> [Post] -> [Job] -> View
 npcView actor w shown future jobs =
@@ -1065,98 +887,129 @@ npcView actor w shown future jobs =
 reject :: Status -> FailureReason -> IO a
 reject status reason = throwIO (Failure status reason)
 
--- Storage
-save :: DataFile -> Document -> IO ()
-save file row = do
-  let temporary = file ++ T.unpack tmpSuffix
-  BL.writeFile temporary (encode row)
-  renameFile temporary file
+-- Each request sees one LMDB snapshot. Writes commit together on success.
+type StoreKey = Text
+data Database = Database DB.Env DB.Dbi
+data Store = Store
+  { lookupDocument :: StoreKey -> IO (Maybe Document)
+  , putDocument :: StoreKey -> Document -> IO ()
+  }
+
+transaction :: Database -> Bool -> (Store -> IO a) -> IO a
+transaction (Database env table) writing use = do
+  let decode bytes = case CBOR.deserialiseFromBytes (CBOR.decodeValue False) (BL.fromStrict bytes) of
+        Right (rest,row) | BL.null rest -> pure row
+        _ -> reject status500 invalidWorld
+  let readKey tx key = do
+        found <- DB.get tx table (utf8 key)
+        mapM decode found
+  let writeKey tx key row = DB.put tx table (utf8 key) (CBOR.toStrictByteString (CBOR.encodeValue row))
+  let readOnly _ _ = reject status500 storageFailure
+  if writing
+    then DB.withWriteTxn env (\tx -> use (Store (readKey tx) (writeKey tx)))
+    else DB.withReadTxn env (\tx -> use (Store (readKey tx) readOnly))
+
+requiredDocument :: Store -> StoreKey -> IO Document
+requiredDocument db key = do
+  found <- lookupDocument db key
+  maybe (reject status500 invalidWorld) pure found
+
+worldKey :: Simulation -> StoreKey
+worldKey sim = T.append worldKeyPrefix (simId sim)
+
+readWorld :: Server -> Simulation -> IO World
+readWorld server sim = do
+  row <- requiredDocument (store server) (worldKey sim)
+  pure (worldFrom row)
+
+saveWorld :: Server -> Simulation -> World -> IO ()
+saveWorld server sim world = putDocument (store server) (worldKey sim) (worldData world)
+
+saveIndex :: Store -> [Simulation] -> IO ()
+saveIndex db simulations = do
+  let version sim = record [(kOpen,Bool (simStatus sim == Running)),(kId,String (simId sim)),
+                            (kName,String (simName sim)),(kNumber,toJSON (simNumber sim)),(kCreated,toJSON (created sim))]
+  putDocument db indexKey (record [(kTimestampUnit,String milliseconds),(kVersions,toJSON (map version simulations))])
+
+initial :: Timestamp -> Simulation
+initial now = Simulation defaultId initialName firstSimulation Running now
+
+readIndex :: Server -> IO [Simulation]
+readIndex server = parseIndex =<< requiredDocument (store server) indexKey
+
+parseIndex :: Document -> IO [Simulation]
+parseIndex value = do
+  let rows = items value kVersions
+  let active = txt value kActive
+  let start = maximum (firstSimulation : map (\r -> num r kNumber) rows)
+  let needsNumber r = identifier r /= defaultId && not (has r kNumber)
+  let numbered = zip (map identifier (filter needsNumber rows)) [start+stepSize..]
+  let version row =
+        let key = identifier row
+            n = fromMaybe (fromMaybe firstSimulation (lookup key numbered)) (asInt (field row kNumber))
+            live = if T.null active then flag row kOpen else key == active
+        in Simulation key (txt row kName) n (if live then Running else Paused) (timestamp (field row kCreated))
+  let sims = map version rows
+  let keys = map simId sims
+  let numbers = map simNumber sims
+  check (elem defaultId keys && not (any T.null keys) && nub keys == keys) status500 invalidWorld
+  check (all (>= firstSimulation) numbers && nub numbers == numbers) status500 invalidWorld
+  pure sims
 
 readDocument :: DataFile -> IO Document
 readDocument file = do
   bytes <- BS.readFile file
   maybe (reject status500 invalidWorld) pure (decodeStrict' bytes)
 
-readOptional :: DataFile -> IO (Maybe Document)
-readOptional file = do
+-- Only migration accepts dates from older datasets.
+normalizeTimes :: Document -> IO Document
+normalizeTimes (Object row) = do
+  let convert key value
+        | Key.toText key == kSchedule && value == String T.empty = pure Null
+        | elem (Key.toText key) timestampFields && value /= Null = do
+            let parsed = case value of
+                  String raw -> case fromJSON (String raw) of
+                    Success time -> parseTimestamp (toJSON (floor (utcTimeToPOSIXSeconds time * fromIntegral millis) :: Integer))
+                    Error _ -> Nothing
+                  _ -> parseTimestamp value
+            maybe (reject status500 invalidWorld) (\ms -> pure (toJSON ms)) parsed
+        | otherwise = normalizeTimes value
+  fields <- KM.traverseWithKey convert row
+  pure (Object fields)
+normalizeTimes (Array rows) = do
+  converted <- mapM normalizeTimes rows
+  pure (Array converted)
+normalizeTimes value = pure value
+
+type ImportedFiles = IORef [(DataFile,FileBytes)]
+
+readLegacy :: ImportedFiles -> DataFile -> IO (Maybe Document)
+readLegacy imported file = do
   exists <- doesFileExist file
-  if exists then do
-    value <- readDocument file
-    pure (Just value)
-  else pure Nothing
+  if not exists then pure Nothing else do
+    bytes <- BS.readFile file
+    row <- maybe (reject status500 invalidWorld) pure (decodeStrict' bytes)
+    converted <- normalizeTimes (without [legacyHistory] row)
+    modifyIORef' imported ((file,SHA.hash bytes):)
+    pure (Just converted)
 
-migrate :: DataFile -> DataFile -> IO ()
-migrate old new = do
-  exists <- doesFileExist old
-  when exists (do
-    conflict <- doesFileExist new
-    when conflict (reject status500 conflictingFiles)
-    renameFile old new)
-
-worldFile :: DataDirectory -> Simulation -> DataFile
-worldFile dir sim = joinPath [dir,T.unpack worldFolder,T.unpack (T.concat [worldPrefix,pack (simNumber sim),jsonSuffix])]
-
-readWorld :: Server -> Simulation -> IO World
-readWorld server sim = do
-  row <- readDocument (worldFile (directory server) sim)
-  pure (worldFrom row)
-
-saveWorld :: Server -> Simulation -> World -> IO ()
-saveWorld server sim world = save (worldFile (directory server) sim) (worldValue world)
-
-saveIndex :: Server -> [Simulation] -> IO ()
-saveIndex server simulations = do
-  let version sim =
-        let status = case simStatus sim of
-              Running -> [(kOpen,Bool True)]
-              Paused t -> [(kOpen,Bool False),(kPausedAt,toJSON t)]
-        in record (status ++ [(kId,String (simId sim)),(kName,String (simName sim)),
-            (kNumber,toJSON (simNumber sim)),(kCreated,String (created sim)),(kPausedMs,toJSON (pausedDuration sim))])
-  let index = record [(kVersions,toJSON (map version simulations))]
-  save (combine (directory server) (T.unpack indexFile)) index
-  writeIORef (registry server) simulations
-
-initial :: Timestamp -> Simulation
-initial now = Simulation defaultId initialName firstSimulation Running noPause (iso now)
-
-loadIndex :: Server -> Timestamp -> IO [Simulation]
-loadIndex server now = do
-  index <- readOptional (combine (directory server) (T.unpack indexFile))
-  case index of
-    Nothing -> do
-      let sims = [initial now]
-      saveIndex server sims
-      pure sims
-    Just value -> do
-      let rows = items value kVersions
-      let active = txt value kActive
-      let start = maximum (firstSimulation : map (\r -> num r kNumber) rows)
-      let needsNumber r = identifier r /= defaultId && not (has r kNumber)
-      let numbered = zip (map identifier (filter needsNumber rows)) [start+stepSize..]
-      let version row = do
-            let key = identifier row
-            let n = fromMaybe (fromMaybe firstSimulation (lookup key numbered)) (asInt (field row kNumber))
-            let live = if T.null active then flag row kOpen else key == active
-            let paused = fromMaybe now (asInt (field row kPausedAt))
-            let sim = Simulation key (txt row kName) n (if live then Running else Paused paused)
-                                 (num row kPausedMs) (txt row kCreated)
-            let old = joinPath [directory server,T.unpack worldFolder,T.unpack (T.append key jsonSuffix)]
-            when (needsNumber row) (migrate old (worldFile (directory server) sim))
-            pure sim
-      sims <- mapM version rows
-      let needsMigration = has value kActive || any (\row -> not (has row kNumber)) rows
-      when needsMigration (saveIndex server sims)
-      pure sims
+-- Only remove matching sources after the LMDB transaction has committed.
+removeImported :: ImportedFiles -> IO ()
+removeImported imported = do
+  files <- readIORef imported
+  forM_ files (\(file,digest) -> do
+    bytes <- BS.readFile file
+    when (SHA.hash bytes == digest) (removeFile file))
 
 initializeInbox :: World -> Timestamp -> World -> World
 initializeInbox seed now w
   | flag (extras w) kInboxInitialized = w
   | otherwise =
     let welcome = fromMaybe Null (byId welcomeId (messages seed))
-        datedWelcome = set kAt (String (iso now)) welcome
+        datedWelcome = set kAt (toJSON now) welcome
         fix m = if identifier m == welcomeId && field m kAt == Null then datedWelcome else m
         existing = map fix (messages w)
-        received m = recipient m == actorId Ali && dated kAt now m
+        received m = recipient m == actorId Ali
         add = not (any received existing) && welcome /= Null
     in w {messages = existing ++ [datedWelcome | add],extras = set kInboxInitialized (Bool True) (extras w)}
 
@@ -1196,30 +1049,86 @@ importLegacy seed old =
       planned p = set kAt (field p kSchedule) (strip p)
   in base {posts = map strip (posts base),scheduled = map planned (scheduled base)}
 
-initialize :: Server -> IO ()
-initialize server = do
-  now <- readClock (clockPath server)
-  let root = directory server
-  let file = worldFile root (initial now)
-  migrate (combine root (T.unpack legacyState)) file
-  exists <- doesFileExist file
-  unless exists (do
-    legacy <- readOptional (combine root (T.unpack legacyRun))
-    let base = case legacy of
-          Just row | has row kWorld -> importLegacy (starter server) (field row kWorld)
-          _ -> starter server
-    save file (worldValue base))
-  sims <- if mode server == Portal then loadIndex server now else pure [initial now]
-  forM_ sims (\sim -> do
-    before <- readWorld server sim
-    let world = if simId sim == defaultId then upgrade (starter server) before else before
-    let updated = initializeInbox (starter server) (simulationTime sim now world) world
-    when (worldValue before /= worldValue updated) (saveWorld server sim updated))
-  writeIORef (registry server) sims
+bundledSeed :: IO Document
+bundledSeed = do
+  let file = combine (T.unpack bundlePath) (T.unpack starterName)
+  let flags = DB.defaultEnvFlags {DB.envReadOnly = True,DB.envNoSubdir = True}
+  DB.withEnv file flags (\env -> do
+    table <- DB.openDbi env Nothing False
+    transaction (Database env table) False (\db -> requiredDocument db seedKey))
+
+initialize :: DataDirectory -> ImportedFiles -> Store -> IO World
+initialize dir imported db = do
+  saved <- lookupDocument db seedKey
+  case saved of
+    Just row -> do
+      index <- requiredDocument db indexKey
+      if txt index kTimestampUnit == milliseconds then checkedWorld row else do
+        seed <- checkedWorld =<< normalizeTimes row
+        sims <- parseIndex =<< normalizeTimes index
+        forM_ sims (\sim -> do
+          let key = worldKey sim
+          world <- normalizeTimes =<< requiredDocument db key
+          putDocument db key world)
+        saveIndex db sims
+        putDocument db seedKey (worldData seed)
+        pure seed
+    Nothing -> do
+      now <- realTime
+      local <- readLegacy imported (combine dir (T.unpack legacyStarter))
+      row <- maybe bundledSeed pure local
+      seed <- checkedWorld row
+      index <- readLegacy imported (combine dir (T.unpack indexFile))
+      sims <- maybe (pure [initial now]) parseIndex index
+      forM_ sims (\sim -> do
+        before <- importWorld dir imported seed sim (isJust index)
+        let world = if simId sim == defaultId then upgrade seed before else before
+        let updated = initializeInbox seed now world
+        putDocument db (worldKey sim) (worldData updated))
+      saveIndex db sims
+      putDocument db seedKey (worldData seed)
+      pure seed
+
+checkedWorld :: Document -> IO World
+checkedWorld row = do
+  let validList key = case field row key of
+        Array _ -> True
+        _ -> False
+  let optional key = not (has row key) || validList key
+  let validProfile = case field row kProfile of
+        Object _ -> True
+        _ -> False
+  check (validProfile && all validList [kPosts,kPeople,kCompanies]) status500 invalidWorld
+  check (all optional [kScheduled,kMessages,kInvitations]) status500 invalidWorld
+  pure (worldFrom row)
+
+importWorld :: DataDirectory -> ImportedFiles -> World -> Simulation -> Bool -> IO World
+importWorld dir imported seed sim indexed = do
+  let file name = joinPath [dir,T.unpack worldFolder,T.unpack (T.append name jsonSuffix)]
+  let numbered = file (T.append worldPrefix (pack (simNumber sim)))
+  let key = T.unpack (simId sim)
+  check (takeFileName key == key) status500 invalidWorld
+  let original = if simId sim == defaultId then combine dir (T.unpack legacyState) else file (simId sim)
+  current <- readLegacy imported numbered
+  old <- readLegacy imported original
+  case (current,old) of
+    (Just _,Just _) -> reject status500 conflictingFiles
+    (Just row,_) -> checkedWorld row
+    (_,Just row) -> checkedWorld row
+    _ -> do
+      check (simId sim == defaultId) status500 invalidWorld
+      legacy <- readLegacy imported (combine dir (T.unpack legacyRun))
+      case legacy of
+        Just row | has row kWorld -> do
+          let oldWorld = field row kWorld
+          _ <- checkedWorld oldWorld
+          pure (importLegacy seed oldWorld)
+        Nothing | not indexed -> pure seed
+        _ -> reject status500 invalidWorld
 
 lookupSim :: Server -> SimulationId -> IO (Maybe Simulation)
 lookupSim server key = do
-  sims <- readIORef (registry server)
+  sims <- readIndex server
   pure (find (\s -> simId s == key) sims)
 
 getSimulation :: Server -> SimulationId -> IO Simulation
@@ -1279,14 +1188,14 @@ validOrigin req = case parseURI (T.unpack (header req (headerName headerOrigin))
       let host = T.pack (uriRegName authority ++ uriPort authority)
       in elem (T.pack (uriScheme uri)) [kHttp,kHttps] && host == header req hHost
 
-readInput :: Server -> Request -> Timestamp -> IO Input
-readInput server req time = do
+readInput :: Mode -> Request -> Timestamp -> IO Input
+readInput deployment req time = do
   let path = decodeText (rawPathInfo req)
   let post = requestMethod req == methodPost
   let action = path == routeApiAction
   let edit = T.isPrefixOf profileSubpath path
   let legacy = elem path [routeLogin,routeLoginSlash]
-  when (mode server == Portal && post && not legacy)
+  when (deployment == Portal && post && not legacy)
     (check (validOrigin req) status403 invalidOrigin)
   let limit = if action || edit then maxBodyBytes else maxFormBytes
   bytes <- if post && not legacy then readBody req limit else pure BS.empty
@@ -1363,7 +1272,7 @@ loginPage sim status reason =
 
 simulationList :: Server -> IO Response
 simulationList server = do
-  sims <- readIORef (registry server)
+  sims <- readIndex server
   let card sim = render simLink
                    [urlPart (simId sim),escape (simName sim)]
   let cards = T.concat [card s | s <- sims,simStatus s == Running]
@@ -1433,7 +1342,7 @@ login server input = do
   let wantsJson = dedicated && header (request input) hAccept == jsonMime
   let key = param (fields input) kSimulation
   let username = param (fields input) kUsername
-  sims <- readIORef (registry server)
+  sims <- readIndex server
   let active = filter (\sim -> simStatus sim == Running) sims
   let sim = if dedicated && T.null key then listToMaybe active else find (\s -> simId s == key) active
   let permitted r = (not dedicated || r == User) && (isJust sim || r == Admin)
@@ -1448,7 +1357,7 @@ login server input = do
         r <- maybe (reject status401 invalidLogin) pure wanted
         token <- randomToken
         now <- realTime
-        let session = Session r (fmap simId sim) Nothing (now + sessionSeconds * millis) Nothing Nothing
+        let session = Session r (fmap simId sim) Nothing (now + sessionSeconds * millis) Nothing
         location <- case r of
           User -> canonicalFeed server session
           Admin -> pure routeAdmin
@@ -1492,8 +1401,8 @@ dataDirectory volume = do
   let local = if T.pack os == kDarwin then combine home (T.unpack macFolder) else combine stateRoot (T.unpack appFolder)
   pure (T.unpack (fallback dir (fallback volume (T.pack local))))
 
-start :: IO Server
-start = do
+main :: IO ()
+main = do
   railway <- environment envRailwayEnvironmentId
   volume <- environment envRailwayVolumeMountPath
   portal <- environment envSimkedinPortal
@@ -1503,29 +1412,24 @@ start = do
   check (not hosted || not (T.null volume)) status500 missingVolume
   hashes <- loadPasswords deployment
   dir <- dataDirectory volume
-  clockOverride <- environment envSimkedinClockFile
-  createDirectoryIfMissing True (combine dir (T.unpack worldFolder))
-  let file = combine dir (T.unpack starterName)
-  stored <- readOptional file
-  seed <- case stored of
-    Just row -> pure row
-    Nothing -> do
-      row <- readDocument (combine (T.unpack bundlePath) (T.unpack starterName))
-      save file row
-      pure row
+  let path = combine dir (T.unpack databaseFolder)
+  createDirectoryIfMissing True path
   files <- readDocument (T.unpack assetFile)
   logins <- newIORef Map.empty
   counts <- newIORef Map.empty
-  sims <- newIORef []
   lock <- newMVar ()
-  let path = T.unpack (fallback clockOverride clockFile)
-  let server = Server dir path deployment (hosted || environmentName == kProduction) hashes logins counts sims (worldFrom seed) files lock
-  initialize server
-  pure server
+  let flags = DB.defaultEnvFlags {DB.envMapSize = databaseSize}
+  DB.withEnv path flags (\env -> do
+    table <- DB.openDbi env Nothing True
+    let database = Database env table
+    imported <- newIORef []
+    seed <- transaction database True (initialize dir imported)
+    removeImported imported
+    let build db = Server db deployment (hosted || environmentName == kProduction) hashes logins counts seed files
+    serve (application database lock deployment build))
 
-main :: IO ()
-main = Socket.withSocketsDo (do
-  server <- start
+serve :: Application -> IO ()
+serve app = Socket.withSocketsDo (do
   port <- environment envPort
   railway <- environment envRailwayEnvironmentId
   let number = fromMaybe defaultPort (readMaybe (T.unpack port))
@@ -1542,7 +1446,7 @@ main = Socket.withSocketsDo (do
   hFlush stdout
   let compress mime = elem mime (map utf8 [jsonMime,scriptMime,cssMime])
   let settings = defaultGzipSettings {gzipCheckMime = compress}
-  Warp.runSettingsSocket Warp.defaultSettings sock (gzip settings (application server)))
+  Warp.runSettingsSocket Warp.defaultSettings sock (gzip settings app))
 
 
 -- Admin
@@ -1557,7 +1461,7 @@ statusLabel sim = if simStatus sim == Running then labelActive else labelPaused
 
 adminPage :: Server -> IO Response
 adminPage server = do
-  sims <- readIORef (registry server)
+  sims <- readIndex server
   let version sim =
         let key = hidden kId (simId sim)
             live = simStatus sim == Running
@@ -1566,39 +1470,35 @@ adminPage server = do
                             [pack nameLimit,escape (simName sim)]
             clone = render copyInput [pack nameLimit]
         in render versionPanel [escape (simName sim),T.toLower (statusLabel sim),statusLabel sim,pack (simNumber sim),
-            escape (T.take dateWidth (created sim)),urlPart (simId sim),form routeAdminOpen key labelOpenFeed,toggle,
+            escape (format dayFormat (utc (created sim))),form routeAdminOpen key labelOpenFeed,toggle,
             form routeAdminRename (T.append key rename) labelRename,form routeAdminClone (T.append key clone) labelCloneCurrentData]
   pure (page (Just Admin) labelSimulations (render adminPanel [pack nameLimit,T.concat (map version sims)]))
 
 manage :: Server -> Session -> Input -> AdminAction -> IO Response
 manage server session input action = do
-  sims <- readIORef (registry server)
+  sims <- readIndex server
   let key = param (fields input) kId
   let name = T.strip (param (fields input) kName)
   let now = clock input
   when (elem action [Create,Clone,Rename])
     (check (not (T.null name) && units name <= nameLimit) status400 invalidSimName)
-  let create world paused = do
+  let create world = do
         newKey <- randomToken
-        time <- realTime
         let number = maximum (emptyCount : map simNumber sims) + stepSize
-        let new = Simulation newKey name number (Paused now) paused (iso time)
+        let new = Simulation newKey name number Paused now
         saveWorld server new world
-        saveIndex server (sims ++ [new])
+        saveIndex (store server) (sims ++ [new])
         pure (redirect routeAdmin)
   let update sim = do
         let replace old = if simId old == key then sim else old
-        saveIndex server (map replace sims)
+        saveIndex (store server) (map replace sims)
         pure (redirect routeAdmin)
   case action of
-    Create -> create (initializeInbox (starter server) now (starter server)) noPause
+    Create -> create (initializeInbox (starter server) now (starter server))
     Clone -> do
       source <- getSimulation server key
       world <- readWorld server source
-      let stopped = case simStatus source of
-            Running -> noPause
-            Paused at -> now - at
-      create world (pausedDuration source + stopped)
+      create world
     Open -> do
       _ <- getSimulation server key
       let active = session {selected = Just key}
@@ -1609,72 +1509,16 @@ manage server session input action = do
       update sim {simName = name}
     Activate -> do
       sim <- getSimulation server key
-      let elapsed = case simStatus sim of
-            Running -> noPause
-            Paused at -> max noPause (now-at)
-      update sim {simStatus = Running,pausedDuration = pausedDuration sim + elapsed}
+      update sim {simStatus = Running}
     Pause -> do
       sim <- getSimulation server key
-      let status = if simStatus sim == Running then Paused now else simStatus sim
-      update sim {simStatus = status}
-
-counts :: World -> [(Field,Count)]
-counts w =
-  let allPosts = posts w ++ scheduled w
-      comments = concatMap (\p -> items p kComments) allPosts
-      reactions row = length (items row kMemberReactions) + fromEnum (flag row kLiked || field row kReaction /= Null)
-  in [(kPosts,length allPosts),(kComments,length comments),(kJobs,length (items (extras w) kJobs)),
-      (kReactions,sum (map reactions (allPosts ++ comments))),(kApplications,length (items (extras w) kApplications)),
-      (kInvitations,length (invitations w)),(kMessages,length (messages w))]
-
-timeMachine :: Server -> Session -> Input -> IO Response
-timeMachine server session input = do
-  let key = if isGet input then query input kId else param (fields input) kId
-  sim <- getSimulation server key
-  w <- readWorld server sim
-  now <- currentTime server sim w
-  let path = route input
-  let revision = timeRevision (timeline w)
-  let prefix = [escape (simName sim),statusLabel sim]
-  let back = T.append timeQuery (urlPart key)
-  let context = hidden kId key
-  let showPage title template values = pure (page (Just Admin) title (render template (prefix ++ values)))
-  if isGet input && path == routeAdminTime then do
-    let control = render dateInput [dubai now]
-    showPage labelTimeMachine timePanel [form routeAdminTimePreview (T.append context control) labelPreviewJump]
-  else if isPost input && path == routeAdminTimePreview then do
-    target <- maybe (reject status400 invalidLocalTime) pure (parseDubai (param (fields input) kTarget))
-    let direction = if target < now then Rewind else Forward
-    let rewind = direction == Rewind
-    let (after,reverted) = jump now target w
-    let removed = T.concat [render countItem [k,pack (a-b)] | ((k,a),(_,b)) <- zip (counts w) (counts after), a>b]
-    let summary = if T.null removed then noChanges else render countList [removed]
-    let detail = if rewind then render rewindNotice [pack reverted,summary]
-                 else advanceNotice
-    token <- randomToken
-    storeSession server (sessionToken input) session {pendingJump = Just (JumpPlan key target direction revision token)}
-    let label = if rewind then labelConfirmRewind else labelConfirmJump
-    let button = form routeAdminTimeApply (T.append context (hidden kToken token)) label
-    showPage labelConfirmTimeJump jumpPanel [dubai now,dubai target,detail,button,back]
-  else do
-    check (isPost input) status405 useTimeForm
-    let stale = staleJump
-    case pendingJump session of
-      Just (JumpPlan sid target direction rev token) -> do
-        check (path == routeAdminTimeApply && sid == key && token == param (fields input) kToken &&
-               revision == rev && (direction == Rewind) == (target < now)) status409 stale
-        let (after,_) = jump now target w
-        saveWorld server sim after
-        storeSession server (sessionToken input) session {pendingJump = Nothing}
-        pure (redirect back)
-      Nothing -> reject status409 stale
+      update sim {simStatus = Paused}
 
 adminRoute :: Server -> Session -> Input -> IO Response
 adminRoute server session input = do
   check (role session == Admin) status403 adminRequired
   let path = route input
   if isGet input && path == routeAdmin then adminPage server
-  else if elem path [routeAdminTime,routeAdminTimePreview,routeAdminTimeApply] then timeMachine server session input
   else case lookup path adminCommands of
     Just command | isPost input -> manage server session input command
     _ -> reject status404 unknownAdminPage
@@ -1846,8 +1690,7 @@ profileRoute server session sim actor input w = do
   member <- maybe (reject status404 missingProfile) pure (byId key collection)
   let keys = [k | (k,_,_) <- profileSpec actor]
   let base = set kImages (record (entries (field member kImages))) (only keys member)
-  let digest = decodeText (Hex.encode (SHA.hash (BL.toStrict (encode base))))
-  let version = T.concat [pack (timeEpoch (timeline w)),hyphen,digest]
+  let version = decodeText (Hex.encode (SHA.hash (BL.toStrict (encode base))))
   let context = T.concat [hidden kActor key,hidden kSimulation (simId sim),hidden kVersion version]
   let link = if company then T.concat [routeCompany,urlPart key,routeHome] else T.concat [routeIn,urlPart key,rootPath]
   let cancel = render cancelLink [link]
@@ -1883,19 +1726,13 @@ profileRoute server session sim actor input w = do
         checkSlug values status409
         let updated = patch (without keys member) (entries values)
         let after = if company then w {companies = replaceById updated collection} else w {people = replaceById updated collection}
-        now <- currentTime server sim w
-        saveWorld server sim (trackChanges now w after)
+        saveWorld server sim after
         saveEdit Nothing
         pure (redirect link)
       _ -> reject status409 mustConfirm
 
 
 -- HTTP routing
-currentTime :: Server -> Simulation -> World -> IO Timestamp
-currentTime server sim world = do
-  now <- readClock (clockPath server)
-  pure (if mode server == Portal then simulationTime sim now world else now)
-
 redirectFeed :: Server -> Session -> IO Response
 redirectFeed server session = do
   target <- canonicalFeed server session
@@ -2032,18 +1869,16 @@ update server sim session actor input before = do
   when portal (do
     check (simStatus sim == Running && simId sim == value (headerName headerXSimulation)) status409 chooseActive
     let expected = if actor == Ali then T.empty else actorId actor
-    check (expected == value (headerName headerXActor)) status409 changedActor
-    let epoch = readMaybe (T.unpack (fallback (value (headerName headerXTimeline)) emptyEpoch))
-    check (epoch == Just (timeEpoch (timeline before))) status409 staleEpoch)
+    check (expected == value (headerName headerXActor)) status409 changedActor)
   command <- maybe (reject status400 labelInvalidAction) pure (decodeStrict' (bodyBytes input))
   action <- either throwIO pure (parseAction command)
   check (allowed actor action) status403 forbiddenAction
-  now <- currentTime server sim before
-  (result,after) <- either throwIO pure (runStateT (apply actor now action) before)
-  let saved = if portal then trackChanges now before after else after
-  saveWorld server sim saved
-  let view = appState session actor now saved
-  pure (json status200 (record [(kResult,result),(kState,view)]))
+  let now = clock input
+  times <- eventTime now command
+  (result,after) <- either throwIO pure (runStateT (apply actor times action) before)
+  saveWorld server sim after
+  let view = appState session actor now after
+  pure (json status200 (record [(kAt,toJSON (occurredAt times)),(kResult,result),(kState,view)]))
 
 appRoute :: Server -> Simulation -> Maybe Session -> Actor -> Input -> IO Response
 appRoute server sim session actor input = do
@@ -2063,9 +1898,9 @@ appRoute server sim session actor input = do
             pure (responseLBS status302 [(hLocation,utf8 location)] BL.empty)
         | getPage && elem path [routeApiState,routeApiMessages] = do
             w <- readWorld server sim
-            now <- currentTime server sim w
+            let now = clock input
             let context = [(kSimulationId,String (simId sim)) | isJust session] ++ [(kActor,String (actorId actor)) | actor /= Ali]
-            let inbox = record (context ++ [(kTimelineEpoch,toJSON (timeEpoch (timeline w))),(kMessages,toJSON (mailbox actor now w))])
+            let inbox = record (context ++ [(kMessages,toJSON (mailbox actor w))])
             let response = json status200 (if path == routeApiMessages then inbox else appState session actor now w)
             pure (withHeader hDate (format dateFormat (utc now)) response)
         | isPost input && path == routeApiAction = update server sim session actor input =<< readWorld server sim
@@ -2076,22 +1911,26 @@ appRoute server sim session actor input = do
         | otherwise = static server input
   routeRequest
 
-application :: Server -> Application
-application server req respond = do
+application :: Database -> MVar () -> Mode -> (Store -> Server) -> Application
+application database lock deployment build req respond = do
   let handle = do
-        time <- readClock (clockPath server)
-        input <- readInput server req time
-        let dispatch _ = case mode server of
-              Standalone -> appRoute server (initial time) Nothing Ali input
-              Portal -> portalRoute server input
-        response <- withMVar (queue server) dispatch
+        time <- realTime
+        input <- readInput deployment req time
+        let dispatch db =
+              let server = build db
+              in case deployment of
+                Standalone -> appRoute server (initial time) Nothing Ali input
+                Portal -> portalRoute server input
+        response <- withMVar lock (\_ -> transaction database (isPost input) dispatch)
         let datedHeaders headers = if isJust (lookup hDate headers) then headers else (hDate,utf8 (format dateFormat (utc time))) : headers
         pure (mapResponseHeaders datedHeaders response)
   let failure e = pure (errorResponse e)
-  let ioFailure e = do
-        TextIO.hPutStrLn stderr (pack (e :: IOException))
+  let logFailure e = do
+        TextIO.hPutStrLn stderr (pack e)
         pure (errorResponse (Failure status500 storageFailure))
-  response <- catch (catch handle failure) ioFailure
+  let ioFailure e = logFailure (e :: IOException)
+  let dbFailure e = logFailure (e :: DB.LMDBException)
+  response <- catch (catch (catch handle failure) ioFailure) dbFailure
   let csp = if appPath (decodeText (rawPathInfo req)) then appCsp else portalCsp
   let safety = [((headerName headerXContentTypeOptions),utf8 kNosniff),((headerName headerXFrameOptions),utf8 labelDENY),
                 ((headerName headerContentSecurityPolicy),utf8 csp),(hCacheControl,utf8 cmdNoStore)]
