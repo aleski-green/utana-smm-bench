@@ -503,6 +503,7 @@ def rememberedUserLogin : Journey Unit := do
   let password <- if (<- IO.getEnv "SIMKEDIN_LOGIN_BASE_URL").isSome then
     IO.getEnv "SIMKEDIN_USER_PASSWORD" else pure (some testPassword)
   let s <- read
+  beforeAction
   -- Keep the password out of command failure diagnostics.
   let pasted <- IO.Process.output {cmd := s.bin, args := #["paste","--pid",s.pid,"--text",password.getD ""]}
   require (pasted.exitCode == 0) "Could not enter the test user's password"

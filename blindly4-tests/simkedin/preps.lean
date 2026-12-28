@@ -6,17 +6,85 @@ open Lean System
    ../blindly4/macos/build.sh
    build=$(mktemp -d) && lean -o "$build/preps.olean" preps.lean && LEAN_PATH="$build" lean --run tests.lean
 
+   The floating checklist is on by default. Set BLINDLY4_WIDGET=0 for terminal only.
    Optional overrides: BLINDLY4_BIN, SIMKEDIN_DIR, CHROME_BIN and CASE
    (comma-separated case-name substrings). Each run uses a temporary Chrome
    profile and a fresh S1 server. For the login case on Railway, set
    SIMKEDIN_LOGIN_BASE_URL and SIMKEDIN_USER_PASSWORD, then run run.sh. -/
 namespace Sim
 
+-- One checklist per suite. Only case names and results go to the window.
+structure Checklist where
+  control : Option FilePath := none
+  alive : IO Bool := pure false
+  send : List String → IO Unit := fun _ => pure ()
+
+-- macOS needs the executable to remain present while the final results are visible.
+def checklistBinary (buildDir : FilePath) : IO FilePath := do
+  let some home <- IO.getEnv "HOME" | throw <| IO.userError "Missing HOME"
+  let tools : FilePath := "../ui_test_tools"
+  let source <- IO.FS.readFile (tools / "Checklist.hs")
+  let bridge <- IO.FS.readFile (tools / "AppKit.m")
+  let cache := FilePath.mk home / "Library" / "Caches" / "Blindly4-tests"
+  let binary := cache / s!"checklist-{hash (source,bridge)}"
+  if <- binary.pathExists then return binary
+  IO.FS.createDirAll cache
+  let tmp := buildDir / "checklist"
+  let build <- IO.Process.output {
+    cmd := "ghc"
+    cwd := some tools
+    args := #["-v0","-outputdir",buildDir.toString,"-pgmc","/usr/bin/clang","-pgml","/usr/bin/clang",
+      "-optc-fobjc-arc","-framework","AppKit","Checklist.hs","AppKit.m","-o",tmp.toString]}
+  if build.exitCode != 0 then throw <| IO.userError build.stderr
+  IO.FS.rename tmp binary
+  return binary
+
+def openChecklist (dir : FilePath) (remote : Bool) (titles : List String) : IO Checklist := do
+  if (<- IO.getEnv "BLINDLY4_WIDGET") == some "0" then return {}
+  let dir <- IO.FS.realPath dir
+  let control := dir / "control"
+  IO.FS.writeFile control "run"
+  try
+    let binary <- checklistBinary dir
+    let target := if remote then "Remote" else "Local"
+    let panel <- IO.Process.spawn {
+      cmd := binary.toString
+      args := #[control.toString, target]
+      stdin := .piped, stdout := .null, stderr := .null
+      env := #[("SIMKEDIN_USER_PASSWORD", none)]}
+    let alive : IO Bool := do return (<- panel.tryWait).isNone
+    let send := fun (event : List String) => do
+      try
+        if <- alive then
+          panel.stdin.putStrLn (String.intercalate " " event)
+          panel.stdin.flush
+      catch _ => pure ()
+    send ("plan" :: titles)
+    return {control := some control, alive, send}
+  catch e =>
+    IO.eprintln s!"Checklist unavailable: {e}"
+    return {}
+
+-- Pause between native actions. Let the usual finally blocks clean up on Stop.
+def Checklist.check (panel : Checklist) : IO Bool := do
+  let some file := panel.control | return false
+  let mut paused := false
+  repeat
+    match <- IO.FS.readFile file with
+    | "pause" =>
+      if !(<- panel.alive) then return paused
+      paused := true
+      IO.sleep 100
+    | "stop" => throw <| IO.userError "Blindly4 run stopped"
+    | _ => return paused
+  return paused
+
 structure Session where
   bin : String
   pid : String
   base : String
   dir : FilePath
+  panel : Checklist
 abbrev Journey := ReaderT Session IO
 abbrev Test := String × Journey Unit
 
@@ -34,8 +102,14 @@ def shell (cmd : String) (args : Array String) : IO String := do
   require (o.exitCode == 0) s!"{cmd} {args}: {o.stderr} {o.stdout.take 350}"
   return o.stdout
 
+def beforeAction : Journey Unit := do
+  let s <- read
+  if <- s.panel.check then
+    discard <| shell s.bin #["activate","--pid",s.pid]
+
 def ax (cmd : String) (args : Array String := #[]) : Journey Json := do
   let s <- read
+  beforeAction
   let msg <- shell s.bin (#[cmd, "--pid", s.pid] ++ args)
   IO.ofExcept (Json.parse msg)
 
@@ -81,6 +155,7 @@ partial def scan (n : Json) (p : String) (web : Bool)
   return hits
 
 def tree : Journey Json := do
+  beforeAction
   let s <- read
   -- Discard per-node macOS attribute catalogs before interpreting the AX tree in Lean.
   -- Preserve every child and its index, including unnamed layout groups.
@@ -382,6 +457,7 @@ inductive LoginCheck | expireSession | signedOut
 
 /-- Only the test fixture uses DevTools. All sign-in and logout actions use Blindly4. -/
 def checkLogin (step : LoginCheck) : Journey Unit := do
+  beforeAction
   let s <- read
   let script := r#"
     const [portFile, origin, step] = process.argv.slice(1);
@@ -426,7 +502,7 @@ def checkLogin (step : LoginCheck) : Journey Unit := do
   let mode := match step with | .expireSession => "expire" | .signedOut => "signedOut"
   discard <| shell "node" #["-e",script,(s.dir/"chrome"/"DevToolsActivePort").toString,s.base,mode]
 
-def runBrowserCases (dir : FilePath) (base : String) (selected : List Test)
+def runBrowserCases (panel : Checklist) (dir : FilePath) (base : String) (selected : List Test)
     (participants loginOnly : Bool) : IO Unit := do
   let bin := (<- IO.getEnv "BLINDLY4_BIN").getD "../blindly4/.build/release/blindly4"
   let chrome := (<- IO.getEnv "CHROME_BIN").getD "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
@@ -437,10 +513,12 @@ def runBrowserCases (dir : FilePath) (base : String) (selected : List Test)
   IO.FS.writeFile (userData/"Default"/"Preferences") prefs.compress
   let debugging := if loginOnly then #["--remote-debugging-port=0"] else #[]
   let startUrl := if loginOnly then "about:blank" else base ++ "/feed/"
+  discard panel.check
   let browser <- IO.Process.spawn {cmd := chrome, args := debugging ++ #["--user-data-dir=" ++ userData.toString,"--no-first-run","--no-default-browser-check","--disable-sync","--disable-background-networking","--force-renderer-accessibility","--window-size=1350,900",startUrl], stdout := .null, stderr := .null}
   try
-    let s : Session := ⟨bin,toString browser.pid,base,dir⟩
+    let s : Session := ⟨bin,toString browser.pid,base,dir,panel⟩
     for _ in [:40] do
+      discard panel.check
       try
         discard <| (ax "activate").run s
         if !(<- (nativeMatches "AXWebArea" 14).run s).isEmpty then break
@@ -453,11 +531,17 @@ def runBrowserCases (dir : FilePath) (base : String) (selected : List Test)
       (loginParticipant .simulant).run s
     let mut failures := 0
     for (title, program) in selected do
+      beforeAction.run s
+      panel.send ["start",title]
       try
         program.run s
+        beforeAction.run s
+        panel.send ["pass",title]
         IO.println s!"PASS {title}"
         (<- IO.getStdout).flush
       catch e =>
+        beforeAction.run s
+        panel.send ["fail",title]
         failures := failures + 1
         IO.eprintln s!"FAIL {title}: {e}"
         try
@@ -472,12 +556,13 @@ def runBrowserCases (dir : FilePath) (base : String) (selected : List Test)
     browser.kill
     discard <| browser.wait
 
-def runSelected (selected : List Test) (portal : Bool) (loginOnly := false) : IO Unit := IO.FS.withTempDir fun scratch => do
+def runSelected (panel : Checklist) (selected : List Test) (portal : Bool) (loginOnly := false) : IO Unit := IO.FS.withTempDir fun scratch => do
+  discard panel.check
   let dir <- IO.FS.realPath scratch
   if let some base <- IO.getEnv "SIMKEDIN_LOGIN_BASE_URL" then
     require loginOnly "Remote runs support only the dedicated user login case"
     require ((<- IO.getEnv "SIMKEDIN_USER_PASSWORD").any (!·.isEmpty)) "Set SIMKEDIN_USER_PASSWORD for the remote user"
-    runBrowserCases dir base selected false true
+    runBrowserCases panel dir base selected false true
     return
   let root := (<- IO.getEnv "SIMKEDIN_DIR").getD "../../simkedin/SimKedin"
   IO.FS.writeFile (dir / imageName) "<svg xmlns='http://www.w3.org/2000/svg' width='120' height='60'><rect width='120' height='60' fill='teal'/></svg>"
@@ -499,7 +584,7 @@ def runSelected (selected : List Test) (portal : Bool) (loginOnly := false) : IO
     require (addr.toNat?.isSome) s!"Invalid server startup: {banner}"
     let base := "http://127.0.0.1:" ++ addr
     unless portal do discard <| shell "curl" #["-fsS",base ++ "/api/profile.pdf","-o",(dir/"Resume.pdf").toString]
-    runBrowserCases dir base selected (portal && !loginOnly) loginOnly
+    runBrowserCases panel dir base selected (portal && !loginOnly) loginOnly
   finally
     server.kill
     discard <| server.wait
@@ -512,9 +597,14 @@ def runSuite (cases : List Test) : IO Unit := do
   require (!selected.isEmpty) s!"No case matched {filter}"
   let (loginCases, others) := selected.partition fun c => c.1.startsWith "auth/"
   require (!remote || others.isEmpty) "Set CASE=auth/ for a remote login run"
-  unless loginCases.isEmpty do runSelected loginCases true true
-  for portal in [false,true] do
-    let group := others.filter fun c => c.1.startsWith "participants/" == portal
-    unless group.isEmpty do runSelected group portal
+  let (participants, standard) := others.partition fun c => c.1.startsWith "participants/"
+  IO.FS.withTempDir fun dir => do
+    let panel <- openChecklist dir remote ((loginCases ++ standard ++ participants).map Prod.fst)
+    try
+      unless loginCases.isEmpty do runSelected panel loginCases true true
+      unless standard.isEmpty do runSelected panel standard false
+      unless participants.isEmpty do runSelected panel participants true
+    finally
+      panel.send ["finish"]
 
 end Sim
