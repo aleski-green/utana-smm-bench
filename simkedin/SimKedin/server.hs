@@ -1,6 +1,6 @@
 {- cabal:
 build-depends: base, case-insensitive, template-haskell, aeson >= 2, bytestring, containers, directory, filepath, text,
-               time, mtl, wai, warp, wai-extra, http-types, network, network-uri,
+               time, mtl, wai, warp, wai-extra >= 3.1.14, http-types, network, network-uri,
                cookie, cryptohash-sha256, entropy, memory, base16-bytestring,
                base64-bytestring, toml-reader >= 0.3, vector, unicode-transforms
 ghc-options: -threaded -O0
@@ -44,6 +44,7 @@ import qualified Network.Socket as Socket
 import Network.URI (parseURI, uriAuthority, uriRegName, uriPort, uriScheme)
 import Network.Wai
 import qualified Network.Wai.Handler.Warp as Warp
+import Network.Wai.Middleware.Gzip (gzip, defaultGzipSettings, gzipCheckMime)
 import qualified Network.Wai.Parse as Form
 import System.Directory
 import System.Entropy (getEntropy)
@@ -1539,7 +1540,9 @@ main = Socket.withSocketsDo (do
   actual <- Socket.socketPort sock
   TextIO.putStrLn (T.concat [startupBanner,pack actual,routeFeed])
   hFlush stdout
-  Warp.runSettingsSocket Warp.defaultSettings sock (application server))
+  let compress mime = elem mime (map utf8 [jsonMime,scriptMime,cssMime])
+  let settings = defaultGzipSettings {gzipCheckMime = compress}
+  Warp.runSettingsSocket Warp.defaultSettings sock (gzip settings (application server)))
 
 
 -- Admin
