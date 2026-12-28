@@ -75,7 +75,7 @@ def invite (kind : Invitation) : Journey Unit := do
   | .professional =>
     visit "/search/results/people/?keywords=Daniel%20Reed"
     press name
-  let marked ← markedProfile about
+  let marked <- markedProfile about
   require (marked == (match kind with | .marked => true | .professional => false)) "Incorrect profile classification"
   let note := if marked then "nice attempt to catch llm! let's connect!" else "Daniel, I would like to connect about cloud software and developer platforms."
   press ("Invite " ++ name ++ " to connect")
@@ -229,11 +229,11 @@ def memberActivityTabs : Journey Unit := do
   press "Reactions"
   assertRoute (base ++ "reactions/")
   see "Support"
-  see (← fixtureText "field-note-84")
+  see (<- fixtureText "field-note-84")
   press "Images"
   assertRoute (base ++ "images/")
   see "Gate queues: 17 versus 12 minutes at the gate"
-  press (← fixtureText "field-note-1")
+  press (<- fixtureText "field-note-1")
   assertRoute "/feed/update/field-note-1/"
   see "4 member reactions"
   see "Did you count the trucks waiting outside the gate?"
@@ -258,7 +258,7 @@ def searchBy (kind : Vertical) : Journey Unit := do
   visit "/feed/"
   fillPath "0.4.1.1.0.1" query
   key "enter"
-  let h ← locate filter fun n => field n "role" == "AXCheckBox" && named n filter
+  let h <- locate filter fun n => field n "role" == "AXCheckBox" && named n filter
   discard <| ax "focus" #["--path",h.path]
   key "space"
   see result
@@ -275,7 +275,7 @@ def writeComment (text : String) (attachment := Attachment.text) : Journey Unit 
   match attachment with
   | .text => pure ()
   | _ => press "Share photo"; chooseFile imageName; see "Preview"
-  activate (← lastControl "AXButton" "Comment")
+  activate (<- lastControl "AXButton" "Comment")
   reload
   if !text.isEmpty then see text
   match attachment with
@@ -285,7 +285,7 @@ def writeComment (text : String) (attachment := Attachment.text) : Journey Unit 
 def replyTo (parent body : String) (withImage := false) : Journey Unit := do
   visit discussion
   pressThreadControl parent "Reply"
-  let editor ← lastControl "AXTextArea" "Text editor for creating comment"
+  let editor <- lastControl "AXTextArea" "Text editor for creating comment"
   discard <| ax "focus" #["--path",editor.path]
   discard <| ax "paste" #["--target-path",editor.path,"--text",body]
   if withImage then
@@ -309,7 +309,7 @@ def mentionComment (kind : MentionTarget) : Journey Unit := do
   press "Comment"
   fill "AXTextArea" "Text editor for creating comment" ("Thanks @" ++ query)
   chooseMention name
-  activate (← lastControl "AXButton" "Comment")
+  activate (<- lastControl "AXButton" "Comment")
   reload
   followMention name route
 
@@ -333,7 +333,7 @@ def commentReaction : Journey Unit := do
 
 def sourceRepost (kind : PostSource) : Journey Unit := do
   let id := match kind with | .member => "post4" | .company => "post19"
-  let body ← fixtureText id
+  let body <- fixtureText id
   visit ("/feed/update/" ++ id ++ "/")
   see body
   press "Repost"
@@ -350,17 +350,17 @@ def shareWithContact : Journey Unit := do
   press "Send"
   revisit "/messaging/"
   see "Dispatch context for Salma."
-  seeLink (← fixtureText "post4") discussion
+  seeLink (<- fixtureText "post4") discussion
 
 def copyMemberPost : Journey Unit := do
   visit discussion
   press "Open control menu for post by Daniel Reed"
   press "Copy link to post"
   clipboardPost discussion
-  see (← fixtureText "post4")
+  see (<- fixtureText "post4")
 
 def hideFeedPost : Journey Unit := do
-  let body ← fixtureText "post3"
+  let body <- fixtureText "post3"
   visit "/feed/"
   see body
   pressInRow body "Open control menu for post by Adam Faris"
@@ -378,7 +378,7 @@ def hideThreadComment : Journey Unit := do
 def contactCompany : Journey Unit := do
   visit "/company/c4/home/"
   press "Message"
-  let h ← locate "Conversation topic*" fun n => field n "role" == "AXPopUpButton" && named n "Conversation topic*"
+  let h <- locate "Conversation topic*" fun n => field n "role" == "AXPopUpButton" && named n "Conversation topic*"
   discard <| ax "focus" #["--path",h.path]
   key "space"; key "end"; key "enter"
   fill "AXTextArea" "Compose message*" "Checking the SimKedin benchmark delivery flow."
@@ -388,7 +388,7 @@ def contactCompany : Journey Unit := do
   visit "/company/c4/home/"
   press "Message"
   fill "AXTextArea" "Write a message…" "Handover received."
-  activate (← lastControl "AXButton" "Send")
+  activate (<- lastControl "AXButton" "Send")
   revisit "/messaging/?recipient=c4"
   see "Handover received."
 
@@ -413,7 +413,7 @@ def received := "/mynetwork/invitation-manager/"
 
 def selectNPC (npc : TestNPC) : Journey Unit := asParticipant .simulant do
   visit "/simulant/npcs"
-  activate (← locate npc.name fun n =>
+  activate (<- locate npc.name fun n =>
     field n "role" == "AXButton" && (field n "title").startsWith npc.name)
   see "Switch NPC"
 
@@ -435,7 +435,7 @@ def directMessage (sender : Participant) (npc : TestNPC) (body : String) : Journ
       see "Hi Ali, congratulations on finishing your master’s! What did you learn from rerouting shipments through Fujairah?"
       see "Message to Salma Rahman"
       absent "Account"
-      let picker ← locate "New message" fun n => field n "role" == "AXPopUpButton" && named n "New message"
+      let picker <- locate "New message" fun n => field n "role" == "AXPopUpButton" && named n "New message"
       focusHit picker
       key "space"; key "home"; key "down"; key "enter"
     else
@@ -480,9 +480,9 @@ def contactRequest (sender : Participant) (npc : TestNPC) (note : Option String)
     see "No sent invitations"
 
 def emptyInboxBeforeWelcome : Journey Unit := do
-  let dir := (← read).dir
+  let dir := (<- read).dir
   let file := dir / "timeMachine.toml"
-  let previous ← IO.FS.readFile file
+  let previous <- IO.FS.readFile file
   try
     setClock dir 0
     visit "/feed/"
@@ -500,11 +500,11 @@ def rememberedUserLogin : Journey Unit := do
   assertRoute login
   fill "AXTextField" "Login" "user"
   key "tab"
-  let password ← if (← IO.getEnv "SIMKEDIN_LOGIN_BASE_URL").isSome then
+  let password <- if (<- IO.getEnv "SIMKEDIN_LOGIN_BASE_URL").isSome then
     IO.getEnv "SIMKEDIN_USER_PASSWORD" else pure (some testPassword)
-  let s ← read
+  let s <- read
   -- Keep the password out of command failure diagnostics.
-  let pasted ← IO.Process.output {cmd := s.bin, args := #["paste","--pid",s.pid,"--text",password.getD ""]}
+  let pasted <- IO.Process.output {cmd := s.bin, args := #["paste","--pid",s.pid,"--text",password.getD ""]}
   require (pasted.exitCode == 0) "Could not enter the test user's password"
   press "Sign in"
   see "Me" 80
